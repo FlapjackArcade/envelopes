@@ -2,7 +2,7 @@
    Nothing here talks to a server. All numbers are saved in this browser's own storage. */
 (() => {
 'use strict';
-const VERSION = '1.7.0';
+const VERSION = '1.8.0';
 const STORE_KEY = 'envelopes-state';
 const DB_NAME = 'envelopes-app';
 
@@ -40,7 +40,7 @@ const SOURCES = ['Paycheck','Side job','Tips','Gift','Other'];
 function blank() {
   return {v:1, setupDone:false, name:'', period:'biweekly', usualPay:0, cash:0, envelopes:[], tx:[], lastPayday:null, nextPayday:null, freshAt:null, billIgnore:[], billNames:{},
     bank:{bal:null, asOf:null, src:'', cap:true, tx:[], importedAt:null, sortFrom:null},
-    settings:{sound:true, motion:'full', pin:null, lockAfter:60, hideTip:false, hidePinTip:false, hideGuide:false, favAmt:2000, startQuick:false}, createdAt:Date.now(), updatedAt:0};
+    settings:{sound:true, motion:'full', theme:'classic', mode:'auto', simple:false, pin:null, lockAfter:60, hideTip:false, hidePinTip:false, hideGuide:false, favAmt:2000, startQuick:false}, createdAt:Date.now(), updatedAt:0};
 }
 function normalize(o) {
   const b = blank();
@@ -64,6 +64,9 @@ function normalize(o) {
   bk.sortFrom = /^\d{4}-\d{2}-\d{2}$/.test(bk.sortFrom || '') ? bk.sortFrom : null;
   s.bank = bk;
   if (![500, 1000, 2000, 5000].includes(s.settings.favAmt)) s.settings.favAmt = 2000;
+  if (!THEMES.some(t => t[0] === s.settings.theme)) s.settings.theme = 'classic';
+  if (!['auto', 'day', 'night'].includes(s.settings.mode)) s.settings.mode = 'auto';
+  s.settings.simple = !!s.settings.simple;
   return s;
 }
 let S = blank();
@@ -199,6 +202,8 @@ const SFX = {
   unlock() { tone(660, .08, 'sine', .1); tone(990, .14, 'sine', .1, .08); },
   stamp() { tone(90, .12, 'sine', .25, 0, 50); noise(.06, .14, 0, 300, 200); },
 };
+SFX.clink = () => { tone(2637, .05, 'triangle', .07); tone(3520, .1, 'sine', .05, .045); tone(4186, .22, 'sine', .035, .09); };
+SFX.sparkle = () => { [2093, 2637, 3136, 4186].forEach((f, i) => tone(f, .16, 'sine', .045, i * .05)); };
 function sfx(n) { if (S.settings.sound === false) return; try { SFX[n](); } catch (e) {} }
 
 /* ---------------- motion helpers ---------------- */
@@ -246,6 +251,22 @@ function popText(pt, text, cls = '') {
     {transform:`translate(${pt.x}px,${pt.y - 90}px) translate(-50%,-50%) scale(1)`, opacity:0}
   ], {duration:1300, easing:'ease-out', fill:'both'}).finished.then(() => n.remove(), () => n.remove());
 }
+/* little gold stars that burst out of whatever just got money */
+function sparkle(el, n = 10) {
+  if (calm() || !el) return;
+  const c = center(el), cols = ['#ffd23f', '#fff3b0', '#ffffff', '#ffb000'];
+  for (let i = 0; i < n; i++) {
+    const s = document.createElement('div'); s.className = 'fspark'; s.textContent = i % 3 ? '✦' : '✧';
+    s.style.color = cols[i % cols.length]; s.style.fontSize = (12 + Math.random() * 14) + 'px'; fx().appendChild(s);
+    const a = (i / n) * Math.PI * 2 + Math.random() * .5, d = 40 + Math.random() * 50, x = c.x + Math.cos(a) * d, y = c.y + Math.sin(a) * d * .75;
+    s.animate([
+      {transform:`translate(${c.x}px,${c.y}px) translate(-50%,-50%) scale(.2) rotate(0deg)`, opacity:0},
+      {transform:`translate(${(c.x + x) / 2}px,${(c.y + y) / 2}px) translate(-50%,-50%) scale(1.3) rotate(90deg)`, opacity:1, offset:.35},
+      {transform:`translate(${x}px,${y - 14}px) translate(-50%,-50%) scale(.4) rotate(200deg)`, opacity:0}
+    ], {duration:650 + Math.random() * 300, delay:Math.random() * 90, easing:'cubic-bezier(.2,.8,.3,1)', fill:'both'}).finished.then(() => s.remove(), () => s.remove());
+  }
+}
+function reward(el, big = false) { sparkle(el, big ? 18 : 10); sfx(big ? 'sparkle' : 'clink'); }
 const shown = new WeakMap();
 function countTo(el, to, dur = 700) {
   if (!el) return;
@@ -323,7 +344,10 @@ function refreshEnv(id, {stamp = true} = {}) {
   $('.cash', el).innerHTML = cashHTML(s.bills);
   const b = $('.badge', el), was = b.classList.contains('full') ? 'full' : b.classList.contains('empty') ? 'empty' : '';
   b.className = 'badge ' + s.badge; b.textContent = s.badge === 'full' ? 'FULL' : s.badge === 'empty' ? 'EMPTY' : '';
-  if (s.badge && s.badge !== was && stamp) { cls(b, 'slam', 520); sfx('stamp'); if (s.badge === 'full') cls(el, 'glow', 1200); }
+  if (s.badge && s.badge !== was && stamp) {
+    cls(b, 'slam', 520); sfx('stamp');
+    if (s.badge === 'full') { cls(el, 'glow', 1200); setTimeout(() => { reward(el, true); if (e.bill) popText({x:center(el).x, y:center(el).y - 20}, 'Covered ✓', 'in'); }, 250); }
+  }
 }
 
 /* ---------------- render ---------------- */
@@ -378,7 +402,7 @@ function favAdd(id) {
     if (extra > 0) txs.push(doIncome(id, extra, 'Quick add'));
     sfx('swish');
     await Promise.all([0, 1, 2].map(k => fly(fromLoose > 0 ? center($('#looseBtn')) : {x:to.x, y:innerHeight + 20}, to, {delay:k * 90, dur:520})));
-    sfx('coin'); popText(to, '+' + fmt(amt), 'in');
+    sfx('clink'); popText(to, '+' + fmt(amt), 'in'); sparkle(favEl(id), 8);
     renderHeader(); refreshEnv(id); cls(favEl(id), 'bump', 500);
     toast(amt < S.settings.favAmt ? `Added ${fmt(amt)} to ${nameOf(id)}, all the bank had left` : `Added ${fmt(amt)} to ${nameOf(id)}`, 4500, {label:'Undo', fn:() => {
       if (busy) return; txs.slice().reverse().forEach(t => undoTx(t)); renderHeader(); refreshEnv(id); sfx('swish'); toast('Took it back ↩️');
@@ -545,7 +569,7 @@ async function animateMove(from, to, amt) {
   await Promise.all(P);
   renderHeader(); refreshEnv(from); refreshEnv(to);
   if (b) cls(b, to === 'loose' ? 'bump' : 'wiggle', 600);
-  sfx('coin');
+  if (b && to !== 'loose') reward(b); else sfx('coin');
   await wait(calm() ? 0 : 350);
   openFlap(from, false); openFlap(to, false);
 }
@@ -573,7 +597,7 @@ async function animateIncome(to, amt) {
   const n = clamp(Math.ceil(amt / 2500), 2, 5), P = [];
   for (let i = 0; i < n; i++) P.push(fly(start, center(b), {delay:i * 120}));
   await Promise.all(P);
-  sfx('chaching'); popText(center(b), '+' + fmt(amt), 'in');
+  sfx('chaching'); popText(center(b), '+' + fmt(amt), 'in'); if (to !== 'loose') sparkle(b);
   renderHeader(); refreshEnv(to); cls(b, to === 'loose' ? 'bump' : 'wiggle', 600);
   await wait(calm() ? 0 : 400);
   openFlap(to, false);
@@ -888,7 +912,7 @@ async function animatePayday(total, alloc) {
     openFlap(id, true);
     sfx('swish');
     await Promise.all([0, 1, 2].map(k => fly(from, center(el), {delay:k * 90, dur:650})));
-    refreshEnv(id); cls(el, 'wiggle', 600); sfx('coin');
+    refreshEnv(id); cls(el, 'wiggle', 600); reward(el);
     await wait(calm() ? 0 : 300);
     openFlap(id, false);
   })());
@@ -983,6 +1007,7 @@ function renderMore() {
     <button class="set" data-a="favamt"><span class="si">⭐</span>Favorites + button<span class="sv">${fmt(S.settings.favAmt).replace('.00', '')}</span></button>
     <button class="set" data-a="startq"><span class="si">🚀</span>When I open the app<span class="sv">${S.settings.startQuick ? 'Show Quick add' : 'Show envelopes'}</span></button>
     <div class="grp">Fun</div>
+    <button class="set" data-a="look"><span class="si">🎨</span>Look<span class="sv">${esc(themeName())} · ${isNight() ? 'Night' : 'Day'}${S.settings.mode === 'auto' ? ' (auto)' : ''}</span></button>
     <button class="set" data-a="sound"><span class="si">${S.settings.sound ? '🔊' : '🔈'}</span>Sounds<span class="sv">${S.settings.sound ? 'On' : 'Off'}</span></button>
     <button class="set" data-a="motion"><span class="si">✨</span>Animations<span class="sv">${calm() ? 'Calm' : 'Full'}</span></button>
     <button class="set" data-a="party"><span class="si">🎊</span>Throw confetti<span class="sv">Just because</span></button>
@@ -1003,6 +1028,7 @@ $('#moreBody').addEventListener('click', ev => {
   else if (a === 'envs') manageEnvs();
   else if (a === 'pin') pinSheet();
   else if (a === 'lockafter') { const o = [0, 60, 300]; S.settings.lockAfter = o[(o.indexOf(S.settings.lockAfter) + 1) % 3]; save(); renderMore(); }
+  else if (a === 'look') openShelf();
   else if (a === 'sound') { S.settings.sound = !S.settings.sound; save(); renderMore(); if (S.settings.sound) sfx('chaching'); }
   else if (a === 'motion') { S.settings.motion = calm() ? 'full' : 'calm'; document.body.classList.toggle('calm', calm()); save(); renderMore(); if (!calm()) confetti(60); }
   else if (a === 'party') { confetti(); sfx('chaching'); }
@@ -1343,7 +1369,7 @@ function finishPour() {
   const a = $('.amt', h.el); shown.set(a, bal(h.id)); a.dataset.v = bal(h.id); shown.set($('#looseVal'), S.cash);
   renderHeader(); refreshEnv(h.id);
   h.el.classList.remove('pouring'); sfx('chaching');
-  if (!calm()) { popText(center(h.el), '+' + fmt(amt), 'in'); cls(h.el, 'wiggle', 600); }
+  if (!calm()) { popText(center(h.el), '+' + fmt(amt), 'in'); cls(h.el, 'wiggle', 600); sparkle(h.el, 14); }
   const b = h.bubble; if (calm()) b.remove(); else b.animate([{opacity:1, transform:'translate(-50%,-50%)'}, {opacity:0, transform:'translate(-50%,-120%)'}], {duration:500, delay:250, fill:'both'}).finished.then(() => b.remove(), () => b.remove());
   setTimeout(() => { h.el.classList.remove('open'); busy = false; maybeReload(); }, calm() ? 0 : 380);
   toast(`Added ${fmt(amt)} to ${nameOf(h.id)}`, 5000, {label:'Undo', fn:() => {
@@ -2081,11 +2107,81 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
   navigator.serviceWorker.register('sw.js', {updateViaCache:'none'}).then(r => { swReg = r; }).catch(() => {});
 }
 
+/* ---------------- look: themes, day and night, simple mode ---------------- */
+const THEMES = [['classic', 'Classic green', '#13664a', '#ffcf4a'], ['kraft', 'Kraft paper', '#c49a68', '#fff3dc'], ['ledger', 'Night ledger', '#1f3157', '#ffcf4a'], ['mint', 'Fresh mint', '#7fdcbc', '#ffffff']];
+const darkMQ = window.matchMedia ? matchMedia('(prefers-color-scheme: dark)') : null;
+const themeName = () => (THEMES.find(t => t[0] === S.settings.theme) || THEMES[0])[1];
+function isNight(st = S.settings) { return st.mode === 'night' || (st.mode !== 'day' && !!darkMQ?.matches); }
+function applyLook(st = S.settings) {
+  const b = document.body, th = THEMES.some(t => t[0] === st.theme) ? st.theme : 'classic', night = isNight(st);
+  THEMES.forEach(t => b.classList.toggle('th-' + t[0], t[0] === th));
+  b.classList.toggle('night', night); b.classList.toggle('lt', !night && (th === 'kraft' || th === 'mint')); b.classList.toggle('simple', !!st.simple);
+  const m = $('meta[name="theme-color"]'), c = getComputedStyle(b).getPropertyValue('--meta').trim();
+  if (m && c) m.setAttribute('content', c);
+  const bg = getComputedStyle(b).getPropertyValue('--bg1').trim(); if (bg) document.documentElement.style.background = bg;
+  try { localStorage.setItem('envelopes-look', JSON.stringify({theme:th, mode:st.mode, simple:!!st.simple})); } catch (e) {}
+}
+try { const l = JSON.parse(localStorage.getItem('envelopes-look') || 'null'); if (l) applyLook(Object.assign({}, blank().settings, l)); } catch (e) {}
+darkMQ?.addEventListener?.('change', () => { applyLook(); if (shelfOpen) renderShelf(); if (view === 'more') renderMore(); });
+function changeLook(fn) {
+  const go = () => { fn(); save(); applyLook(); renderShelf(); if (view === 'more') renderMore(); };
+  if (!calm() && document.startViewTransition) document.startViewTransition(go); else go();
+}
+let shelfOpen = false;
+function renderShelf() {
+  const p = $('#shelfPanel'); if (!p) return;
+  const st = S.settings, night = isNight(), t = THEMES.find(x => x[0] === st.theme) || THEMES[0];
+  p.innerHTML = `<div class="lookrow">
+    <button type="button" class="look mode" data-l="mode"><span class="lk-i"><span class="sun">☀️</span><span class="moon">🌙</span></span><b>${night ? 'Night' : 'Day'}</b><small>${st.mode === 'auto' ? 'Auto' : 'Hold for auto'}</small></button>
+    <button type="button" class="look" data-l="theme"><span class="lk-i sw" style="--a:${t[2]};--b:${t[3]}"></span><b>${t[1]}</b><small>${THEMES.map(x => `<i class="${x === t ? 'on' : ''}"></i>`).join('')}</small></button>
+    <button type="button" class="look${st.simple ? ' on' : ''}" data-l="simple"><span class="lk-i aa">Aa</span><b>Simple</b><small>${st.simple ? 'On' : 'Off'}</small></button>
+    <button type="button" class="look${st.sound ? ' on' : ''}" data-l="sound"><span class="lk-i">${st.sound ? '🔊' : '🔈'}</span><b>Sound</b><small>${st.sound ? 'On' : 'Off'}</small></button>
+  </div><button type="button" class="shelf-grab" data-l="close" aria-label="Close"><i></i></button>`;
+}
+function openShelf() {
+  if (shelfOpen || locked) return;
+  shelfOpen = true; renderShelf(); const sh = $('#shelf'); sh.classList.remove('hidden'); void sh.offsetWidth; sh.classList.add('on'); sh.setAttribute('aria-hidden', 'false'); sfx('flap');
+}
+function closeShelf() {
+  if (!shelfOpen) return; shelfOpen = false; const sh = $('#shelf'); sh.classList.remove('on'); sh.setAttribute('aria-hidden', 'true');
+  setTimeout(() => { if (!shelfOpen) sh.classList.add('hidden'); }, calm() ? 0 : 320);
+}
+(() => {
+  const sh = $('#shelf'), tab = $('#shelfTab'); if (!sh || !tab) return;
+  tab.addEventListener('click', () => { sfx('tap'); shelfOpen ? closeShelf() : openShelf(); });
+  $('#shelfBg').addEventListener('click', closeShelf);
+  /* pull the tab (or the greeting) down to open, push the shelf up to close */
+  let y0 = null;
+  const down = ev => { y0 = ev.touches ? ev.touches[0].clientY : null; };
+  const move = ev => { if (y0 == null || !ev.touches) return; const dy = ev.touches[0].clientY - y0; if (!shelfOpen && dy > 36 && window.scrollY <= 2) { y0 = null; openShelf(); } else if (shelfOpen && dy < -36) { y0 = null; closeShelf(); } };
+  [tab, $('#hello')].forEach(el => { el.addEventListener('touchstart', down, {passive:true}); el.addEventListener('touchmove', move, {passive:true}); });
+  sh.addEventListener('touchstart', down, {passive:true}); sh.addEventListener('touchmove', move, {passive:true});
+  document.addEventListener('keydown', ev => { if (ev.key === 'Escape') closeShelf(); });
+  let holdT = null, held = false;
+  const p = $('#shelfPanel');
+  p.addEventListener('pointerdown', ev => {
+    if (!ev.target.closest('[data-l="mode"]')) return; held = false;
+    holdT = setTimeout(() => { held = true; changeLook(() => { S.settings.mode = 'auto'; }); sfx('unlock'); toast(`Day and night now follow your phone ${isNight() ? '🌙' : '☀️'}`, 2600); }, 650);
+  });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach(n => p.addEventListener(n, () => clearTimeout(holdT)));
+  p.addEventListener('click', ev => {
+    const b = ev.target.closest('[data-l]'); if (!b) return;
+    const k = b.dataset.l, st = S.settings;
+    if (k === 'close') { closeShelf(); return; }
+    if (k === 'mode') { if (held) { held = false; return; } const n = !isNight(); changeLook(() => { st.mode = n ? 'night' : 'day'; }); sfx(n ? 'flap' : 'pop'); }
+    else if (k === 'theme') { const i = THEMES.findIndex(t => t[0] === st.theme); changeLook(() => { st.theme = THEMES[(i + 1) % THEMES.length][0]; }); sfx('swish'); toast(themeName(), 1400); }
+    else if (k === 'simple') { changeLook(() => { st.simple = !st.simple; }); sfx('pop'); }
+    else if (k === 'sound') { st.sound = !st.sound; save(); renderShelf(); if (view === 'more') renderMore(); if (st.sound) sfx('chaching'); }
+    if (!calm()) cls($(`[data-l="${k}"] .lk-i`, p), 'spin', 500);
+  });
+})();
+
 /* ---------------- start ---------------- */
 (async () => {
   const saved = await load();
   S = normalize(saved);
   document.body.classList.toggle('calm', calm());
+  applyLook();
   try { navigator.storage?.persist?.(); } catch (e) {}
   const last = localStorage.getItem('envelopes-version');
   if (last && last !== VERSION && S.setupDone) setTimeout(() => toast(`Updated to ${VERSION} ✨`), 900);
@@ -2101,5 +2197,5 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 })();
 
 // tiny hook for tests
-window.__envelopes = {get S() { return S; }, doPayday, doSpend, doMove, doIncome, undoTx, fillToPlan, normalize, VERSION, tidyDesc, findRepeats};
+window.__envelopes = {get S() { return S; }, doPayday, doSpend, doMove, doIncome, undoTx, fillToPlan, normalize, VERSION, tidyDesc, findRepeats, applyLook, openShelf, closeShelf, isNight};
 })();

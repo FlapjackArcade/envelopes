@@ -18,6 +18,7 @@
 </head>
 <body>
 <div id="app">
+  <button class="shelf-tab" id="shelfTab" aria-label="Look and sound"><i></i></button>
   <header class="top">
     <div class="hello" id="hello">Envelopes</div>
     <div class="totals">
@@ -61,6 +62,11 @@
 <div id="sheetWrap" class="sheet-wrap" aria-hidden="true">
   <div class="sheet-bg" id="sheetBg"></div>
   <div class="sheet" id="sheet" role="dialog" aria-modal="true"></div>
+</div>
+
+<div id="shelf" class="shelf hidden" aria-hidden="true">
+  <div class="shelf-bg" id="shelfBg"></div>
+  <div class="shelf-panel" id="shelfPanel" role="dialog" aria-label="Look and sound"></div>
 </div>
 
 <div id="fx" class="fx"></div>
