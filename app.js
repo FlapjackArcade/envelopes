@@ -1,0 +1,1059 @@
+/* Envelopes: a cash envelope budget that lives only on this phone.
+   Nothing here talks to a server. All numbers are saved in this browser's own storage. */
+(() => {
+'use strict';
+const VERSION = '1.0.0';
+const STORE_KEY = 'envelopes-state';
+const DB_NAME = 'envelopes-app';
+
+/* ---------------- helpers ---------------- */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const fmt = c => (c < 0 ? '-' : '') + '$' + (Math.abs(c) / 100).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const parseMoney = s => { const n = parseFloat(String(s ?? '').replace(/[^0-9.]/g, '')); return isFinite(n) ? Math.round(n * 100) : 0; };
+const plain = c => (c / 100).toFixed(2).replace(/\.00$/, '');
+
+const COLORS = ['#ffd166','#ffa98a','#9be7c4','#8ecdf7','#c9b2ff','#ffb3d9','#f3e2b8','#b6e86f','#7fe0e0','#ffc078'];
+const EMOJIS = ['🛒','🏠','🚗','⛽','💡','📱','🍔','🎉','🧸','🏡','🚨','🎁','💊','👕','✂️','🐶','📚','🎮','🍼','✈️','💳','🏋️','☕','🧾','🔧','🧼','🎬','🍕','💈','🎓','⚽','🛞','💰','🐷','🎂','🌮','🎄','🏖️','🧽','🎸'];
+const STARTERS = [
+  {name:'Groceries', emoji:'🛒', plan:15000, on:true},
+  {name:'Rent', emoji:'🏠', plan:60000, on:true},
+  {name:'Car payment', emoji:'🚗', plan:15000, on:true},
+  {name:'Gas', emoji:'⛽', plan:6000, on:true},
+  {name:'Bills', emoji:'💡', plan:8000},
+  {name:'Phone', emoji:'📱', plan:4000},
+  {name:'Eating out', emoji:'🍔', plan:4000},
+  {name:'Fun', emoji:'🎉', plan:3000, on:true},
+  {name:'Kids', emoji:'🧸', plan:5000},
+  {name:'Moving fund', emoji:'🏡', plan:25000},
+  {name:'Emergency', emoji:'🚨', plan:5000},
+  {name:'Gifts', emoji:'🎁', plan:2000},
+];
+const PERIODS = {weekly:'Every week', biweekly:'Every 2 weeks', semimonthly:'Twice a month', monthly:'Every month'};
+const SOURCES = ['Paycheck','Side job','Tips','Gift','Other'];
+
+/* ---------------- state ---------------- */
+function blank() {
+  return {v:1, setupDone:false, name:'', period:'biweekly', usualPay:0, cash:0, envelopes:[], tx:[], lastPayday:null,
+    settings:{sound:true, motion:'full', pin:null, lockAfter:60, hideTip:false}, createdAt:Date.now(), updatedAt:0};
+}
+function normalize(o) {
+  const b = blank();
+  if (!o || typeof o !== 'object') return b;
+  const s = Object.assign(b, o);
+  s.settings = Object.assign(blank().settings, o.settings || {});
+  s.envelopes = (Array.isArray(s.envelopes) ? s.envelopes : []).filter(e => e && e.id).map((e, i) => ({
+    id:String(e.id), name:String(e.name || 'Envelope').slice(0, 40), emoji:e.emoji || '✉️', color:e.color || COLORS[i % COLORS.length],
+    plan:Math.round(+e.plan || 0), bal:Math.round(+e.bal || 0), createdAt:e.createdAt || Date.now(), updatedAt:e.updatedAt || Date.now()}));
+  s.tx = (Array.isArray(s.tx) ? s.tx : []).filter(t => t && t.id && t.kind);
+  s.cash = Math.round(+s.cash || 0);
+  return s;
+}
+let S = blank();
+const env = id => S.envelopes.find(e => e.id === id);
+const bal = id => id === 'loose' ? S.cash : (env(id)?.bal ?? 0);
+const addTo = (id, c) => { if (id === 'loose') S.cash += c; else { const e = env(id); if (e) { e.bal += c; e.updatedAt = Date.now(); } } };
+const nameOf = (id, t) => id === 'loose' ? 'Loose cash' : (env(id)?.name || t?.names?.[id]?.[0] || 'Old envelope');
+const emojiOf = (id, t) => id === 'loose' ? '💵' : (env(id)?.emoji || t?.names?.[id]?.[1] || '✉️');
+const snap = ids => Object.fromEntries(ids.filter(i => i && i !== 'loose').map(i => [i, [nameOf(i), emojiOf(i)]]));
+const totalInEnv = () => S.envelopes.reduce((a, e) => a + e.bal, 0);
+
+/* ---------------- storage (IndexedDB, with a localStorage copy) ---------------- */
+let dbp = null;
+function db() {
+  if (!dbp) dbp = new Promise((res, rej) => {
+    if (!('indexedDB' in window)) return rej(new Error('no idb'));
+    const r = indexedDB.open(DB_NAME, 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  }).catch(e => { dbp = null; throw e; });
+  return dbp;
+}
+async function load() {
+  try {
+    const d = await db();
+    const v = await new Promise((res, rej) => { const q = d.transaction('kv').objectStore('kv').get('state'); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+    if (v) return v;
+  } catch (e) {}
+  try { const l = localStorage.getItem(STORE_KEY); if (l) return JSON.parse(l); } catch (e) {}
+  return null;
+}
+let saveTimer = null;
+function save() { S.updatedAt = Date.now(); clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 120); }
+async function saveNow() {
+  clearTimeout(saveTimer); saveTimer = null;
+  const copy = JSON.parse(JSON.stringify(S));
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(copy)); } catch (e) {}
+  try {
+    const d = await db();
+    await new Promise((res, rej) => { const t = d.transaction('kv', 'readwrite'); t.objectStore('kv').put(copy, 'state'); t.oncomplete = res; t.onerror = () => rej(t.error); });
+  } catch (e) {}
+}
+
+/* ---------------- money moves ---------------- */
+function record(t) { t.id = uid(); t.at = new Date().toISOString(); S.tx.unshift(t); if (S.tx.length > 2000) S.tx.length = 2000; save(); return t; }
+function doPayday(total, alloc, note) {
+  const list = Object.entries(alloc).filter(([, a]) => a > 0).map(([id, a]) => ({id, amt:a}));
+  const used = list.reduce((a, x) => a + x.amt, 0);
+  list.forEach(x => addTo(x.id, x.amt));
+  const loose = total - used; S.cash += loose;
+  S.lastPayday = new Date().toISOString();
+  return record({kind:'payday', amt:total, alloc:list, loose, note:note || 'Payday', names:snap(list.map(x => x.id))});
+}
+function doSpend(from, amt, note) { addTo(from, -amt); return record({kind:'spend', amt, from, note, names:snap([from])}); }
+function doMove(from, to, amt, note) { addTo(from, -amt); addTo(to, amt); return record({kind:'move', amt, from, to, note, names:snap([from, to])}); }
+function doIncome(to, amt, note) { addTo(to, amt); return record({kind:'income', amt, to, note, names:snap([to])}); }
+function txIds(t) { return t.kind === 'payday' ? t.alloc.map(a => a.id) : [t.from, t.to].filter(Boolean); }
+function canUndo(t) { return !t.undone && txIds(t).every(id => id === 'loose' || env(id)); }
+function undoTx(t) {
+  if (!canUndo(t)) return false;
+  if (t.kind === 'payday') { t.alloc.forEach(a => addTo(a.id, -a.amt)); S.cash -= t.loose; }
+  else if (t.kind === 'income') addTo(t.to, -t.amt);
+  else if (t.kind === 'spend') addTo(t.from, t.amt);
+  else if (t.kind === 'move') { addTo(t.from, t.amt); addTo(t.to, -t.amt); }
+  t.undone = true; save(); return true;
+}
+function sinceDate() { return S.lastPayday ? new Date(S.lastPayday) : null; }
+function spentSince(id) {
+  const d = sinceDate();
+  return S.tx.filter(t => !t.undone && t.kind === 'spend' && t.from === id && (!d || new Date(t.at) >= d)).reduce((a, t) => a + t.amt, 0);
+}
+
+/* ---------------- sound (made on the fly, no files) ---------------- */
+let AC = null;
+function ac() {
+  if (!AC) { const C = window.AudioContext || window.webkitAudioContext; if (!C) return null; try { AC = new C(); } catch (e) { return null; } }
+  if (AC.state === 'suspended') AC.resume().catch(() => {});
+  return AC;
+}
+['touchstart','pointerdown','keydown'].forEach(ev => document.addEventListener(ev, () => ac(), {passive:true}));
+function tone(f, dur, type = 'sine', vol = .15, when = 0, slide) {
+  const a = ac(); if (!a) return;
+  const t = a.currentTime + when, o = a.createOscillator(), g = a.createGain();
+  o.type = type; o.frequency.setValueAtTime(f, t); if (slide) o.frequency.exponentialRampToValueAtTime(slide, t + dur);
+  g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + .01); g.gain.exponentialRampToValueAtTime(.0001, t + dur);
+  o.connect(g).connect(a.destination); o.start(t); o.stop(t + dur + .02);
+}
+function noise(dur, vol = .12, when = 0, f1 = 800, f2 = 3000) {
+  const a = ac(); if (!a) return;
+  const t = a.currentTime + when, n = Math.floor(a.sampleRate * dur), buf = a.createBuffer(1, n, a.sampleRate), d = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n);
+  const s = a.createBufferSource(), f = a.createBiquadFilter(), g = a.createGain();
+  s.buffer = buf; f.type = 'bandpass'; f.frequency.setValueAtTime(f1, t); f.frequency.exponentialRampToValueAtTime(f2, t + dur); g.gain.value = vol;
+  s.connect(f).connect(g).connect(a.destination); s.start(t);
+}
+const SFX = {
+  tap() { tone(700, .045, 'triangle', .05); },
+  pop() { tone(520, .09, 'sine', .14, 0, 1100); },
+  flap() { noise(.09, .1, 0, 500, 1500); },
+  swish() { noise(.22, .12, 0, 900, 4200); },
+  coin() { tone(1320, .07, 'square', .045); tone(1980, .2, 'square', .04, .06); },
+  chaching() { noise(.12, .16, 0, 3000, 7000); tone(1568, .45, 'triangle', .12, .08); tone(2093, .6, 'triangle', .1, .16); tone(2637, .5, 'sine', .06, .2); },
+  error() { tone(200, .14, 'sawtooth', .07); tone(150, .22, 'sawtooth', .07, .13); },
+  unlock() { tone(660, .08, 'sine', .1); tone(990, .14, 'sine', .1, .08); },
+  stamp() { tone(90, .12, 'sine', .25, 0, 50); noise(.06, .14, 0, 300, 200); },
+};
+function sfx(n) { if (S.settings.sound === false) return; try { SFX[n](); } catch (e) {} }
+
+/* ---------------- motion helpers ---------------- */
+const calm = () => S.settings.motion === 'calm';
+const fx = () => $('#fx');
+function center(el) { const r = el.getBoundingClientRect(); return {x:r.left + r.width / 2, y:r.top + r.height / 2}; }
+function fly(from, to, {delay = 0, dur = 750, coin = false, text = '$'} = {}) {
+  if (calm()) return wait(delay);
+  const n = document.createElement('div'); n.className = coin ? 'fcoin' : 'fbill'; n.textContent = text;
+  fx().appendChild(n);
+  const mx = (from.x + to.x) / 2 + (Math.random() - .5) * 120, my = Math.min(from.y, to.y) - 90 - Math.random() * 80;
+  const r = (Math.random() - .5) * 70;
+  const a = n.animate([
+    {transform:`translate(${from.x}px,${from.y}px) rotate(0deg) scale(.4)`, opacity:0, easing:'ease-out'},
+    {transform:`translate(${from.x}px,${from.y - 10}px) rotate(${r / 3}deg) scale(1.1)`, opacity:1, offset:.12, easing:'ease-out'},
+    {transform:`translate(${mx}px,${my}px) rotate(${r}deg) scale(1.15)`, offset:.5, easing:'ease-in'},
+    {transform:`translate(${to.x}px,${to.y}px) rotate(${r * 2}deg) scale(.45)`, opacity:.85}
+  ], {duration:dur, delay, fill:'both'});
+  return a.finished.then(() => n.remove(), () => n.remove());
+}
+function dropCoins(from, count = 6) {
+  if (calm()) return wait(0);
+  const H = window.innerHeight; const ps = [];
+  for (let i = 0; i < count; i++) {
+    const coin = i % 3 !== 1;
+    const n = document.createElement('div'); n.className = coin ? 'fcoin' : 'fbill'; n.textContent = coin ? '¢' : '$';
+    fx().appendChild(n);
+    const dx = (Math.random() - .5) * 220, up = 40 + Math.random() * 70, rot = (Math.random() - .5) * 720;
+    const a = n.animate([
+      {transform:`translate(${from.x}px,${from.y}px) rotate(0) scale(.5)`, opacity:0, easing:'ease-out'},
+      {transform:`translate(${from.x + dx * .3}px,${from.y - up}px) rotate(${rot * .2}deg) scale(1)`, opacity:1, offset:.25, easing:'cubic-bezier(.5,0,1,.6)'},
+      {transform:`translate(${from.x + dx}px,${H + 60}px) rotate(${rot}deg) scale(1)`, opacity:1}
+    ], {duration:1000 + Math.random() * 500, delay:i * 70, fill:'both'});
+    ps.push(a.finished.then(() => n.remove(), () => n.remove()));
+    if (i < 4) setTimeout(() => sfx('coin'), i * 110);
+  }
+  return Promise.all(ps);
+}
+function popText(pt, text, cls = '') {
+  if (calm()) return;
+  const n = document.createElement('div'); n.className = 'fpop ' + cls; n.textContent = text; fx().appendChild(n);
+  n.animate([
+    {transform:`translate(${pt.x}px,${pt.y}px) translate(-50%,-50%) scale(.6)`, opacity:0},
+    {transform:`translate(${pt.x}px,${pt.y - 30}px) translate(-50%,-50%) scale(1.2)`, opacity:1, offset:.25},
+    {transform:`translate(${pt.x}px,${pt.y - 90}px) translate(-50%,-50%) scale(1)`, opacity:0}
+  ], {duration:1300, easing:'ease-out', fill:'both'}).finished.then(() => n.remove(), () => n.remove());
+}
+const shown = new WeakMap();
+function countTo(el, to, dur = 700) {
+  if (!el) return;
+  const from = shown.has(el) ? shown.get(el) : (el.dataset.v != null ? +el.dataset.v : to); shown.set(el, to); el.dataset.v = to;
+  if (from === to || calm()) { el.textContent = fmt(to); return; }
+  const t0 = performance.now();
+  const step = now => {
+    if (shown.get(el) !== to) return;
+    const p = clamp((now - t0) / dur, 0, 1), e = 1 - Math.pow(1 - p, 3);
+    el.textContent = fmt(Math.round(from + (to - from) * e));
+    if (p < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+function cls(el, c, ms = 600) { if (!el) return; el.classList.remove(c); void el.offsetWidth; el.classList.add(c); setTimeout(() => el.classList.remove(c), ms); }
+
+/* confetti */
+function confetti(n = 120) {
+  if (calm()) return;
+  const cv = $('#confetti'), dpr = window.devicePixelRatio || 1;
+  cv.width = innerWidth * dpr; cv.height = innerHeight * dpr;
+  const g = cv.getContext && cv.getContext('2d'); if (!g) return; g.scale(dpr, dpr);
+  const cols = ['#ffcf4a','#8fd694','#ff8fab','#8ecdf7','#c9b2ff','#fff'];
+  const P = Array.from({length:n}, () => ({x:innerWidth / 2 + (Math.random() - .5) * 80, y:innerHeight * .4, vx:(Math.random() - .5) * 16, vy:-Math.random() * 16 - 6,
+    r:Math.random() * 6.28, vr:(Math.random() - .5) * .4, w:6 + Math.random() * 8, h:4 + Math.random() * 6, c:cols[Math.floor(Math.random() * cols.length)], s:Math.random() < .18}));
+  const t0 = performance.now();
+  const step = now => {
+    g.clearRect(0, 0, innerWidth, innerHeight);
+    const age = now - t0;
+    P.forEach(p => {
+      p.vy += .45; p.vx *= .99; p.x += p.vx; p.y += p.vy; p.r += p.vr;
+      g.save(); g.translate(p.x, p.y); g.rotate(p.r); g.globalAlpha = clamp(1 - (age - 2000) / 800, 0, 1);
+      if (p.s) { g.fillStyle = '#2f8a4c'; g.font = '900 18px system-ui'; g.fillText('$', -5, 6); }
+      else { g.fillStyle = p.c; g.fillRect(-p.w / 2, -p.h / 2, p.w, p.h); }
+      g.restore();
+    });
+    if (age < 2800) requestAnimationFrame(step); else g.clearRect(0, 0, innerWidth, innerHeight);
+  };
+  requestAnimationFrame(step);
+}
+let toastT = null;
+function toast(msg, ms = 2600) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), ms); }
+
+/* ---------------- envelope card ---------------- */
+function envState(e) {
+  const pct = e.plan > 0 ? clamp(e.bal / e.plan, 0, 1) : (e.bal > 0 ? 1 : 0);
+  return {pct, barCls:e.bal <= 0 ? 'zero' : (pct < .25 ? 'low' : ''), bills:e.bal > 0 ? Math.min(3, 1 + Math.floor(pct * 2.99)) : 0,
+    badge:e.bal <= 0 && (e.plan > 0 || e.bal < 0) ? 'empty' : (e.plan > 0 && e.bal >= e.plan ? 'full' : '')};
+}
+function cashHTML(n) { let h = ''; for (let i = 0; i < n; i++) h += `<div class="b" style="transform:translate(${(i - 1) * 4}px,${i * -3}px) rotate(${(i - 1) * 4}deg)"></div>`; return h; }
+function envHTML(e, i = 0, enter = false) {
+  const s = envState(e);
+  return `<button class="env${enter ? ' enter' : ''}" data-id="${e.id}" style="--c:${e.color};--i:${i}" aria-label="${esc(e.name)} ${fmt(e.bal)}">
+    <div class="cash">${cashHTML(s.bills)}</div><div class="pocket"></div><div class="flap"></div>
+    <div class="stamp">${e.emoji}</div>
+    <div class="badge ${s.badge}">${s.badge === 'full' ? 'FULL' : s.badge === 'empty' ? 'EMPTY' : ''}</div>
+    <div class="label"><div class="nm">${esc(e.name)}</div><div class="amt${e.bal < 0 ? ' neg' : ''}" data-v="${e.bal}">${fmt(e.bal)}</div>
+    <div class="bar"><i class="${s.barCls}" style="width:${s.pct * 100}%"></i></div></div></button>`;
+}
+function envEl(id) { return id === 'loose' ? $('#looseBtn') : $$('#envGrid .env').find(el => el.dataset.id === id); }
+function refreshEnv(id, {stamp = true} = {}) {
+  const e = env(id), el = envEl(id); if (!e || !el || id === 'loose') return;
+  const s = envState(e);
+  countTo($('.amt', el), e.bal); $('.amt', el).classList.toggle('neg', e.bal < 0);
+  const bar = $('.bar i', el); bar.style.width = s.pct * 100 + '%'; bar.className = s.barCls;
+  $('.cash', el).innerHTML = cashHTML(s.bills);
+  const b = $('.badge', el), was = b.classList.contains('full') ? 'full' : b.classList.contains('empty') ? 'empty' : '';
+  b.className = 'badge ' + s.badge; b.textContent = s.badge === 'full' ? 'FULL' : s.badge === 'empty' ? 'EMPTY' : '';
+  if (s.badge && s.badge !== was && stamp) { cls(b, 'slam', 520); sfx('stamp'); if (s.badge === 'full') cls(el, 'glow', 1200); }
+}
+
+/* ---------------- render ---------------- */
+let firstRender = true;
+function greet() {
+  const h = new Date().getHours(), n = S.name ? `, ${S.name}` : '';
+  return h < 5 ? `Up late${n}? 🌙` : h < 12 ? `Good morning${n} ☀️` : h < 17 ? `Good afternoon${n} 🌤️` : `Good evening${n} 🌙`;
+}
+function renderHeader() {
+  $('#hello').textContent = greet();
+  countTo($('#totalInEnv'), totalInEnv());
+  countTo($('#looseVal'), S.cash);
+  const n = S.cash > 0 ? clamp(Math.ceil(S.cash / 5000), 1, 5) : 0;
+  $('#looseStack').innerHTML = Array.from({length:n}, (_, i) => `<div class="mini" style="top:${10 - i * 3}px;left:${i * 2}px;transform:rotate(${(i % 2 ? 1 : -1) * (2 + i)}deg)"></div>`).join('');
+}
+function renderGrid(enterAll = false) {
+  const g = $('#envGrid');
+  const tip = (!standalone() && !S.settings.hideTip) ? `<div class="install-tip" style="grid-column:1/-1"><b>Tip:</b> add me to your Home Screen (Share, then Add to Home Screen) and use that icon. Safari and the Home Screen app keep separate envelopes. <button class="link" data-a="hidetip" style="color:var(--gold);padding:6px 0 0;text-align:left">Got it</button></div>` : '';
+  if (!S.envelopes.length) { g.innerHTML = tip + `<div class="empty-state">No envelopes yet.<br>Tap New envelope to make one.</div>`; return; }
+  g.innerHTML = tip + S.envelopes.map((e, i) => envHTML(e, i, enterAll || firstRender)).join('');
+  $$('.env.enter', g).forEach(el => el.addEventListener('animationend', () => el.classList.remove('enter'), {once:true}));
+  firstRender = false;
+}
+function renderAll(enter = false) { renderHeader(); renderGrid(enter); if (view === 'hist') renderHist(); if (view === 'more') renderMore(); }
+
+/* ---------------- tabs ---------------- */
+let view = 'env';
+function setView(v) {
+  if (v === view) { window.scrollTo({top:0, behavior:'smooth'}); return; }
+  view = v; sfx('tap');
+  $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.view === v));
+  $$('.view').forEach(s => s.classList.toggle('active', s.id === 'view-' + v));
+  $('#paydayBtn').classList.toggle('gone', v !== 'env');
+  if (v === 'hist') renderHist();
+  if (v === 'more') renderMore();
+  if (v === 'env') renderGrid(true);
+  window.scrollTo(0, 0);
+}
+
+/* ---------------- sheets ---------------- */
+let sheetOpen = false, sheetClose = null;
+function openSheet(html, {onClose} = {}) {
+  const w = $('#sheetWrap'), sh = $('#sheet');
+  sh.innerHTML = `<div class="grab"></div><button class="x" data-a="close" aria-label="Close">✕</button>` + html;
+  sh.scrollTop = 0; w.classList.add('on'); w.setAttribute('aria-hidden', 'false'); sheetOpen = true; sheetClose = onClose || null;
+  sfx('pop');
+  return sh;
+}
+function closeSheet() {
+  if (!sheetOpen) return Promise.resolve();
+  const w = $('#sheetWrap'); w.classList.remove('on'); w.setAttribute('aria-hidden', 'true'); sheetOpen = false;
+  const f = sheetClose; sheetClose = null; if (f) f();
+  maybeReload();
+  return wait(calm() ? 60 : 260);
+}
+$('#sheetBg').addEventListener('click', () => closeSheet());
+$('#sheet').addEventListener('click', e => { if (e.target.closest('[data-a="close"]')) closeSheet(); });
+let tStart = null;
+$('#sheet').addEventListener('touchstart', e => { const sh = $('#sheet'); tStart = sh.scrollTop <= 0 && !e.target.closest('input,.keypad,.split') ? e.touches[0].clientY : null; }, {passive:true});
+$('#sheet').addEventListener('touchend', e => { if (tStart != null && e.changedTouches[0].clientY - tStart > 110) closeSheet(); tStart = null; }, {passive:true});
+
+/* keypad */
+function keypadHTML() { return `<div class="keypad">${[1,2,3,4,5,6,7,8,9,'00',0,'⌫'].map(k => `<button type="button" data-k="${k}">${k}</button>`).join('')}</div>`; }
+function bindKeypad(root, onChange, init = 0) {
+  let digits = init > 0 ? String(init) : '';
+  const val = () => parseInt(digits || '0', 10);
+  $('.keypad', root).addEventListener('click', ev => {
+    const b = ev.target.closest('button'); if (!b) return;
+    const k = b.dataset.k;
+    if (k === '⌫') digits = digits.slice(0, -1); else if (digits.length < 8) digits = (digits + k).replace(/^0+/, '');
+    sfx('tap'); onChange(val(), true);
+  });
+  $$('.quick button', root).forEach(b => b.addEventListener('click', () => { digits = String(val() + (+b.dataset.add)); sfx('tap'); onChange(val(), true); }));
+  onChange(val(), false);
+  return {get:val, set(c) { digits = c > 0 ? String(c) : ''; onChange(val(), true); }};
+}
+const quickHTML = (adds = [500, 1000, 2000, 5000]) => `<div class="quick">${adds.map(a => `<button type="button" data-add="${a}">+${fmt(a).replace('.00', '')}</button>`).join('')}</div>`;
+function setBig(el, c, pop) { el.textContent = fmt(c); if (pop && !calm()) cls(el, 'pop', 200); }
+
+/* ---------------- busy guard for animations ---------------- */
+let busy = false;
+async function run(fn) { if (busy) return; busy = true; try { await fn(); } finally { busy = false; maybeReload(); } }
+async function openFlap(id, on) {
+  const el = envEl(id); if (!el || id === 'loose') return;
+  el.classList.toggle('open', on); if (on) sfx('flap');
+}
+function scrollIntoViewIfNeeded(el) {
+  if (!el) return Promise.resolve();
+  const r = el.getBoundingClientRect(), top = 80, bottom = innerHeight - 160;
+  if (r.top >= top && r.bottom <= bottom) return Promise.resolve();
+  window.scrollBy({top:r.top - (innerHeight / 2 - r.height / 2), behavior:calm() ? 'auto' : 'smooth'});
+  return wait(calm() ? 0 : 380);
+}
+
+/* animate money going from one account to another */
+async function animateMove(from, to, amt) {
+  const a = envEl(from), b = envEl(to);
+  if (to !== 'loose') await scrollIntoViewIfNeeded(b);
+  openFlap(from, true); openFlap(to, true);
+  await wait(calm() ? 0 : 250);
+  sfx('swish');
+  const n = clamp(Math.ceil(amt / 2500), 2, 5), P = [];
+  for (let i = 0; i < n; i++) P.push(fly(center(a || b), center(b || a), {delay:i * 110}));
+  await Promise.all(P);
+  renderHeader(); refreshEnv(from); refreshEnv(to);
+  if (b) cls(b, to === 'loose' ? 'bump' : 'wiggle', 600);
+  sfx('coin');
+  await wait(calm() ? 0 : 350);
+  openFlap(from, false); openFlap(to, false);
+}
+async function animateSpend(from, amt) {
+  const el = envEl(from);
+  await scrollIntoViewIfNeeded(el);
+  openFlap(from, true);
+  await wait(calm() ? 0 : 280);
+  const c = center(el || $('#totalCard'));
+  popText({x:c.x, y:c.y - 30}, '-' + fmt(amt), 'out');
+  const coins = dropCoins(c, clamp(Math.ceil(amt / 1500) + 3, 4, 10));
+  await wait(calm() ? 0 : 300);
+  renderHeader(); refreshEnv(from);
+  if (from === 'loose' && el) cls(el, 'bump', 500);
+  await wait(calm() ? 0 : 500);
+  openFlap(from, false);
+  await coins;
+}
+async function animateIncome(to, amt) {
+  const b = envEl(to);
+  if (to !== 'loose') await scrollIntoViewIfNeeded(b);
+  openFlap(to, true);
+  const start = {x:innerWidth / 2, y:innerHeight + 30};
+  sfx('swish');
+  const n = clamp(Math.ceil(amt / 2500), 2, 5), P = [];
+  for (let i = 0; i < n; i++) P.push(fly(start, center(b), {delay:i * 120}));
+  await Promise.all(P);
+  sfx('chaching'); popText(center(b), '+' + fmt(amt), 'in');
+  renderHeader(); refreshEnv(to); cls(b, to === 'loose' ? 'bump' : 'wiggle', 600);
+  await wait(calm() ? 0 : 400);
+  openFlap(to, false);
+}
+
+/* ---------------- envelope detail ---------------- */
+function activityFor(id, max = 20) {
+  return S.tx.filter(t => (t.kind === 'payday' ? t.alloc.some(a => a.id === id) || (id === 'loose' && t.loose) : txIds(t).includes(id))).slice(0, max);
+}
+function openAccount(id) {
+  if (busy) return;
+  const isLoose = id === 'loose', e = env(id);
+  if (!isLoose && !e) return;
+  const b = bal(id), spent = spentSince(id);
+  const sh = openSheet(`
+    ${isLoose ? `<div class="big-env" style="width:150px;margin-top:10px"><div style="font-size:90px;text-align:center;line-height:1.4">💵</div></div>`
+      : `<div class="big-env"><div class="env" style="--c:${e.color}"><div class="cash">${cashHTML(envState(e).bills)}</div><div class="pocket"></div><div class="flap"></div><div class="stamp">${e.emoji}</div></div></div>`}
+    <div class="detail-name">${isLoose ? 'Loose cash' : esc(e.name)}</div>
+    <div class="detail-amt${b < 0 ? ' neg' : ''}" id="dAmt">${fmt(b)}</div>
+    <div class="detail-sub">${isLoose ? 'Money that isn\'t in an envelope yet' : (e.plan ? `Gets ${fmt(e.plan)} each payday` : 'No payday amount set') + (spent ? ` · ${fmt(spent)} spent since payday` : '')}</div>
+    <div class="acts">
+      <button class="act" data-a="spend"><span class="ai">🛍️</span>Spend</button>
+      <button class="act" data-a="add"><span class="ai">💵</span>${isLoose ? 'Add money' : 'Add'}</button>
+      <button class="act" data-a="move"><span class="ai">🔀</span>Move</button>
+      ${isLoose ? `<button class="act" data-a="payday"><span class="ai">🎉</span>Payday</button>` : `<button class="act" data-a="edit"><span class="ai">✏️</span>Edit</button>`}
+    </div>
+    <h3>Recent</h3>
+    <div>${txListHTML(activityFor(id))}</div>`);
+  if (!isLoose) setTimeout(() => { const big = $('.big-env .env', sh); if (big) { big.classList.add('open'); sfx('flap'); } }, 220);
+  $('.acts', sh).addEventListener('click', ev => {
+    const a = ev.target.closest('[data-a]')?.dataset.a;
+    if (a === 'spend') spendFlow(id); else if (a === 'add') addFlow(id); else if (a === 'move') moveFlow(id);
+    else if (a === 'edit') editEnv(id); else if (a === 'payday') closeSheet().then(paydayFlow);
+  });
+}
+
+/* ---------------- spend ---------------- */
+function spendFlow(id) {
+  const name = nameOf(id);
+  const sh = openSheet(`<h2>Spend from ${esc(name)} ${emojiOf(id)}</h2>
+    <div class="bigamt" id="kAmt">$0.00</div><div class="sub" id="kSub"></div>
+    ${keypadHTML()}${quickHTML([500, 1000, 2000, 5000])}
+    <label class="field"><span>What for? (optional)</span><input id="kNote" maxlength="60" placeholder="Walmart, gas station, pizza…" autocomplete="off"></label>
+    <div id="kCover"></div>
+    <button class="btn red" id="kGo" disabled>Spend it</button>`);
+  let amt = 0;
+  const k = bindKeypad(sh, (c, pop) => {
+    amt = c; const left = bal(id) - c;
+    setBig($('#kAmt', sh), c, pop);
+    $('#kAmt', sh).classList.toggle('over', left < 0);
+    $('#kSub', sh).textContent = c ? (left >= 0 ? `${fmt(left)} left in ${name}` : `That's ${fmt(-left)} more than ${name} has`) : `${name} has ${fmt(bal(id))}`;
+    $('#kGo', sh).disabled = !c; $('#kCover', sh).innerHTML = '';
+  });
+  $('#kGo', sh).addEventListener('click', () => {
+    const note = $('#kNote', sh).value.trim(), have = bal(id);
+    if (amt <= have) { closeSheet().then(() => run(async () => { doSpend(id, amt, note); await animateSpend(id, amt); })); return; }
+    // not enough: offer to cover the gap from another envelope, like grabbing cash from another envelope
+    sfx('error'); cls($('#kAmt', sh), 'shake', 500);
+    const gap = amt - Math.max(have, 0);
+    const opts = [...(id !== 'loose' && S.cash >= gap ? [{id:'loose', b:S.cash}] : []), ...S.envelopes.filter(e => e.id !== id && e.bal >= gap).map(e => ({id:e.id, b:e.bal}))];
+    $('#kCover', sh).innerHTML = `<div class="warn">${esc(name)} only has ${fmt(have)}. Grab the other ${fmt(gap)} from:</div>
+      <div class="cover">${opts.map(o => `<button class="opt" data-from="${o.id}">${emojiOf(o.id)} ${esc(nameOf(o.id))}<span>${fmt(o.b)}</span></button>`).join('') || '<div class="note">No envelope has enough to cover it.</div>'}</div>
+      <button class="link red" data-force="1">Spend anyway (${esc(name)} goes below zero)</button>`;
+    $('#kCover', sh).scrollIntoView({behavior:'smooth', block:'center'});
+    $('#kCover', sh).onclick = ev => {
+      const o = ev.target.closest('[data-from]'), f = ev.target.closest('[data-force]');
+      if (o) { const src = o.dataset.from; closeSheet().then(() => run(async () => { doMove(src, id, gap, 'Covered a purchase'); await animateMove(src, id, gap); doSpend(id, amt, note); await animateSpend(id, amt); })); }
+      else if (f) closeSheet().then(() => run(async () => { doSpend(id, amt, note); await animateSpend(id, amt); }));
+    };
+  });
+  return k;
+}
+
+/* ---------------- add ---------------- */
+function addFlow(id) {
+  const isLoose = id === 'loose', name = nameOf(id);
+  let src = !isLoose && S.cash > 0 ? 'loose' : 'new';
+  const sh = openSheet(`<h2>Add to ${esc(name)} ${emojiOf(id)}</h2>
+    ${isLoose ? '' : `<div class="seg" id="aSrc"><button data-s="loose">From loose cash</button><button data-s="new">New money</button></div>`}
+    <div class="bigamt" id="kAmt">$0.00</div><div class="sub" id="kSub"></div>
+    ${keypadHTML()}${quickHTML([500, 1000, 2000, 5000])}
+    <div id="aNoteWrap"><label class="field"><span>Where's it from? (optional)</span><input id="kNote" maxlength="60" placeholder="Tips, side job, birthday money…" autocomplete="off"></label></div>
+    <button class="btn" id="kGo" disabled>Put it in</button>`);
+  let amt = 0;
+  const upd = () => {
+    $$('#aSrc button', sh).forEach(b => b.classList.toggle('on', b.dataset.s === src));
+    $('#aNoteWrap', sh).classList.toggle('hidden', src === 'loose');
+    const over = src === 'loose' && amt > S.cash;
+    $('#kAmt', sh).classList.toggle('over', over);
+    $('#kSub', sh).textContent = src === 'loose' ? (over ? `Loose cash only has ${fmt(S.cash)}` : `Loose cash has ${fmt(S.cash)}`) : 'Extra money coming in';
+    $('#kGo', sh).disabled = !amt || over;
+  };
+  $('#aSrc', sh)?.addEventListener('click', ev => { const b = ev.target.closest('button'); if (b) { src = b.dataset.s; sfx('tap'); upd(); } });
+  bindKeypad(sh, (c, pop) => { amt = c; setBig($('#kAmt', sh), c, pop); upd(); });
+  $('#kGo', sh).addEventListener('click', () => {
+    const note = $('#kNote', sh).value.trim();
+    closeSheet().then(() => run(async () => {
+      if (src === 'loose') { doMove('loose', id, amt, ''); await animateMove('loose', id, amt); }
+      else { doIncome(id, amt, note); await animateIncome(id, amt); }
+    }));
+  });
+}
+
+/* ---------------- move ---------------- */
+function moveFlow(id) {
+  const name = nameOf(id);
+  const targets = [...(id !== 'loose' ? ['loose'] : []), ...S.envelopes.filter(e => e.id !== id).map(e => e.id)];
+  if (!targets.length) { toast('Make another envelope first'); return; }
+  let to = null, amt = 0;
+  const sh = openSheet(`<h2>Move from ${esc(name)} ${emojiOf(id)}</h2>
+    <div class="sub" style="text-align:left;margin-bottom:8px">Move it to:</div>
+    <div class="chips" id="mTo">${targets.map(t => `<button class="chip" data-to="${t}">${emojiOf(t)} ${esc(nameOf(t))}</button>`).join('')}</div>
+    <div class="bigamt" id="kAmt" style="margin-top:12px">$0.00</div><div class="sub" id="kSub"></div>
+    ${keypadHTML()}
+    <div class="quick"><button type="button" data-all="1">All of it</button></div>
+    <button class="btn" id="kGo" disabled>Move it</button>`);
+  const upd = () => {
+    const over = amt > bal(id);
+    $('#kAmt', sh).classList.toggle('over', over);
+    $('#kSub', sh).textContent = over ? `${name} only has ${fmt(bal(id))}` : `${name} has ${fmt(bal(id))}`;
+    $('#kGo', sh).disabled = !amt || !to || over;
+    $('#kGo', sh).textContent = to ? `Move it to ${nameOf(to)}` : 'Pick where it goes';
+  };
+  $('#mTo', sh).addEventListener('click', ev => { const b = ev.target.closest('[data-to]'); if (!b) return; to = b.dataset.to; sfx('tap'); $$('#mTo .chip', sh).forEach(c => c.classList.toggle('on', c === b)); upd(); });
+  const k = bindKeypad(sh, (c, pop) => { amt = c; setBig($('#kAmt', sh), c, pop); upd(); });
+  $('[data-all]', sh).addEventListener('click', () => k.set(Math.max(bal(id), 0)));
+  $('#kGo', sh).addEventListener('click', () => closeSheet().then(() => run(async () => { doMove(id, to, amt, ''); await animateMove(id, to, amt); })));
+}
+
+/* ---------------- edit / new envelope ---------------- */
+function editEnv(id) {
+  const e = id ? env(id) : null;
+  const d = e ? {...e} : {name:'', emoji:EMOJIS[S.envelopes.length % EMOJIS.length], color:COLORS[S.envelopes.length % COLORS.length], plan:0};
+  const sh = openSheet(`<h2>${e ? 'Edit envelope' : 'New envelope'}</h2>
+    <div class="big-env" style="width:170px;margin-top:70px"><div class="env" id="pv" style="--c:${d.color}"><div class="cash">${cashHTML(1)}</div><div class="pocket"></div><div class="flap"></div><div class="stamp">${d.emoji}</div></div></div>
+    <label class="field"><span>Name</span><input id="eName" maxlength="40" value="${esc(d.name)}" placeholder="Groceries" autocomplete="off"></label>
+    <label class="field"><span>Goes in each payday</span><input id="ePlan" inputmode="decimal" value="${d.plan ? plain(d.plan) : ''}" placeholder="$0"></label>
+    <h3>Sticker</h3><div class="emojis" id="eEmo">${EMOJIS.map(x => `<button type="button" class="${x === d.emoji ? 'on' : ''}">${x}</button>`).join('')}</div>
+    <h3>Color</h3><div class="colors" id="eCol">${COLORS.map(c => `<button type="button" style="--c:${c}" data-c="${c}" class="${c === d.color ? 'on' : ''}"></button>`).join('')}</div>
+    <button class="btn" id="eSave">${e ? 'Save' : 'Make envelope'}</button>
+    ${e ? `<button class="link red" id="eDel">Delete this envelope</button>` : ''}`);
+  const pv = $('#pv', sh);
+  setTimeout(() => { pv.classList.add('open'); sfx('flap'); }, 250);
+  $('#eEmo', sh).addEventListener('click', ev => { const b = ev.target.closest('button'); if (!b) return; d.emoji = b.textContent; $$('#eEmo button', sh).forEach(x => x.classList.toggle('on', x === b)); $('.stamp', pv).textContent = d.emoji; cls(pv, 'wiggle'); sfx('pop'); });
+  $('#eCol', sh).addEventListener('click', ev => { const b = ev.target.closest('button'); if (!b) return; d.color = b.dataset.c; $$('#eCol button', sh).forEach(x => x.classList.toggle('on', x === b)); pv.style.setProperty('--c', d.color); cls(pv, 'wiggle'); sfx('pop'); });
+  $('#eSave', sh).addEventListener('click', () => {
+    const name = $('#eName', sh).value.trim();
+    if (!name) { cls($('#eName', sh), 'shake', 500); sfx('error'); $('#eName', sh).focus(); return; }
+    const plan = parseMoney($('#ePlan', sh).value);
+    if (e) { Object.assign(e, {name, emoji:d.emoji, color:d.color, plan, updatedAt:Date.now()}); save(); closeSheet().then(() => { renderAll(); const el = envEl(e.id); cls(el, 'wiggle'); }); }
+    else {
+      const n = {id:uid(), name, emoji:d.emoji, color:d.color, plan, bal:0, createdAt:Date.now(), updatedAt:Date.now()};
+      S.envelopes.push(n); save();
+      closeSheet().then(() => { renderHeader(); renderGrid(); const el = envEl(n.id); if (el) { el.classList.add('enter'); el.addEventListener('animationend', () => el.classList.remove('enter'), {once:true}); scrollIntoViewIfNeeded(el); } sfx('chaching'); toast(`${name} is ready ✉️`); });
+    }
+  });
+  $('#eDel', sh)?.addEventListener('click', () => {
+    const b = $('#eDel', sh);
+    if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = e.bal ? `Yes, delete it (its ${fmt(e.bal)} goes to loose cash)` : 'Yes, delete it'; sfx('error'); return; }
+    closeSheet().then(() => run(async () => {
+      if (view !== 'env') { setView('env'); await wait(100); }
+      if (e.bal) { const amt = e.bal; doMove(e.id, 'loose', amt, 'Closed ' + e.name); await animateMove(e.id, 'loose', amt); }
+      const el = envEl(e.id);
+      if (el && !calm()) await el.animate([{transform:'scale(1)', opacity:1}, {transform:'scale(.2) rotate(20deg)', opacity:0}], {duration:350, easing:'ease-in', fill:'both'}).finished;
+      S.envelopes = S.envelopes.filter(x => x.id !== e.id); save(); renderAll(); toast(`${e.name} is gone`);
+    }));
+  });
+}
+
+/* ---------------- payday ---------------- */
+function paydayFlow() {
+  if (busy) return;
+  if (!S.envelopes.length) { toast('Make an envelope first'); editEnv(null); return; }
+  let total = 0, note = 'Paycheck';
+  const sh = openSheet(`<h2>Payday! 🎉</h2>
+    <div class="chips" id="pSrc">${SOURCES.map(s => `<button class="chip${s === note ? ' on' : ''}">${s}</button>`).join('')}</div>
+    <div class="bigamt" id="kAmt" style="margin-top:12px">$0.00</div><div class="sub" id="kSub">How much came in?</div>
+    ${keypadHTML()}
+    <button class="btn gold" id="pNext" disabled>Split it up 👉</button>`);
+  $('#pSrc', sh).addEventListener('click', ev => { const b = ev.target.closest('.chip'); if (!b) return; note = b.textContent; sfx('tap'); $$('#pSrc .chip', sh).forEach(c => c.classList.toggle('on', c === b)); });
+  bindKeypad(sh, (c, pop) => { total = c; setBig($('#kAmt', sh), c, pop); $('#pNext', sh).disabled = !c; }, S.usualPay || 0);
+  $('#pNext', sh).addEventListener('click', () => splitStep(total, note));
+}
+function fillToPlan(total) {
+  const a = {}; let left = total;
+  S.envelopes.forEach(e => { const g = Math.min(e.plan, left); a[e.id] = Math.max(g, 0); left -= a[e.id]; });
+  return a;
+}
+function splitStep(total, note) {
+  let alloc = fillToPlan(total);
+  const sh = openSheet(`<h2>Split ${fmt(total)}</h2>
+    <div class="chips" id="pQuick"><button class="chip" data-q="plan">✨ Fill to plan</button><button class="chip" data-q="even">⚖️ Split evenly</button><button class="chip" data-q="clear">🧹 Clear</button></div>
+    <div class="split" id="pList">${S.envelopes.map(e => `<div class="srow" data-id="${e.id}"><div class="se" style="--c:${e.color}">${e.emoji}</div>
+      <div class="sn">${esc(e.name)}<small>${e.plan ? 'Plan ' + fmt(e.plan) : 'No plan'} · has ${fmt(e.bal)}</small></div>
+      <div class="stepper"><button type="button" data-d="-500">−</button><input inputmode="decimal" value=""><button type="button" data-d="500">+</button></div></div>`).join('')}</div>
+    <div class="leftover"><div class="lo" id="pLo"><span>Goes to loose cash</span><b>$0.00</b></div>
+    <button class="btn gold" id="pGo">Stuff the envelopes! ✉️</button></div>`);
+  const used = () => Object.values(alloc).reduce((a, b) => a + b, 0);
+  const paint = (skipId) => {
+    $$('#pList .srow', sh).forEach(r => { if (r.dataset.id !== skipId) $('input', r).value = alloc[r.dataset.id] ? plain(alloc[r.dataset.id]) : ''; });
+    const left = total - used(), lo = $('#pLo', sh);
+    lo.classList.toggle('neg', left < 0);
+    lo.innerHTML = left < 0 ? `<span>That's more than you got</span><b>${fmt(left)}</b>` : `<span>${left ? 'Goes to loose cash' : 'Every dollar has a job 🙌'}</span><b>${fmt(left)}</b>`;
+    $('#pGo', sh).disabled = left < 0;
+  };
+  $('#pQuick', sh).addEventListener('click', ev => {
+    const q = ev.target.closest('[data-q]')?.dataset.q; if (!q) return; sfx('pop');
+    if (q === 'plan') alloc = fillToPlan(total);
+    else if (q === 'clear') alloc = Object.fromEntries(S.envelopes.map(e => [e.id, 0]));
+    else { const n = S.envelopes.length, each = Math.floor(total / n / 100) * 100; alloc = Object.fromEntries(S.envelopes.map(e => [e.id, each])); }
+    paint();
+    if (!calm()) $$('#pList .srow', sh).forEach((r, i) => r.animate([{transform:'translateX(0)'}, {transform:'translateX(8px)'}, {transform:'translateX(0)'}], {duration:250, delay:i * 40}));
+  });
+  $('#pList', sh).addEventListener('click', ev => {
+    const b = ev.target.closest('[data-d]'); if (!b) return;
+    const id = b.closest('.srow').dataset.id; alloc[id] = Math.max(0, (alloc[id] || 0) + (+b.dataset.d)); sfx('tap'); paint();
+  });
+  $('#pList', sh).addEventListener('input', ev => { const r = ev.target.closest('.srow'); if (!r) return; alloc[r.dataset.id] = parseMoney(ev.target.value); paint(r.dataset.id); });
+  $('#pList', sh).addEventListener('focusout', () => paint());
+  paint();
+  $('#pGo', sh).addEventListener('click', () => {
+    if (total - used() < 0) return;
+    if (note === 'Paycheck') S.usualPay = total;
+    const a = {...alloc};
+    closeSheet().then(() => run(async () => { doPayday(total, a, note); await animatePayday(total, a); }));
+  });
+}
+async function animatePayday(total, alloc) {
+  if (view !== 'env') setView('env');
+  window.scrollTo({top:0, behavior:calm() ? 'auto' : 'smooth'});
+  const wad = document.createElement('div'); wad.className = 'fwad'; wad.textContent = '💰';
+  if (!calm()) {
+    fx().appendChild(wad);
+    sfx('chaching');
+    await wad.animate([{transform:'translate(-50%,-50%) scale(0) rotate(-30deg)'}, {transform:'translate(-50%,-50%) scale(1.3) rotate(10deg)'}, {transform:'translate(-50%,-50%) scale(1) rotate(0)'}], {duration:600, easing:'cubic-bezier(.2,1.5,.4,1)', fill:'both'}).finished;
+    popText({x:innerWidth / 2, y:innerHeight * .45 - 70}, '+' + fmt(total), 'in');
+  }
+  const from = {x:innerWidth / 2, y:innerHeight * .45};
+  const ids = S.envelopes.map(e => e.id).filter(id => alloc[id] > 0);
+  // fill envelopes one after another, overlapping a little
+  const jobs = ids.map((id, i) => (async () => {
+    await wait(i * (calm() ? 0 : 260));
+    const el = envEl(id); if (!el) return;
+    const r = el.getBoundingClientRect();
+    if (r.top > innerHeight - 120 && !calm()) window.scrollBy({top:r.top - innerHeight / 2, behavior:'smooth'});
+    openFlap(id, true);
+    sfx('swish');
+    await Promise.all([0, 1, 2].map(k => fly(from, center(el), {delay:k * 90, dur:650})));
+    refreshEnv(id); cls(el, 'wiggle', 600); sfx('coin');
+    await wait(calm() ? 0 : 300);
+    openFlap(id, false);
+  })());
+  await Promise.all(jobs);
+  const left = total - ids.reduce((a, id) => a + alloc[id], 0);
+  if (left > 0) {
+    window.scrollTo({top:0, behavior:calm() ? 'auto' : 'smooth'});
+    await Promise.all([0, 1].map(k => fly(from, center($('#looseBtn')), {delay:k * 100})));
+    cls($('#looseBtn'), 'bump', 500);
+  }
+  renderHeader();
+  if (!calm()) await wad.animate([{transform:'translate(-50%,-50%) scale(1)', opacity:1}, {transform:'translate(-50%,-50%) scale(0)', opacity:0}], {duration:300, fill:'both'}).finished.catch(() => {});
+  wad.remove();
+  confetti(); sfx('chaching');
+  toast(left > 0 ? `Payday done! ${fmt(left)} is in loose cash` : 'Payday done! Every dollar has a job 🙌', 3200);
+  window.scrollTo({top:0, behavior:calm() ? 'auto' : 'smooth'});
+}
+
+/* ---------------- history ---------------- */
+function dayLabel(d) {
+  const t = new Date(); t.setHours(0, 0, 0, 0);
+  const x = new Date(d); x.setHours(0, 0, 0, 0);
+  const diff = Math.round((t - x) / 864e5);
+  return diff === 0 ? 'Today' : diff === 1 ? 'Yesterday' : x.toLocaleDateString('en-US', {weekday:'short', month:'short', day:'numeric'});
+}
+function txRow(t, i = 0) {
+  let ic, title, sub, amt, c;
+  if (t.kind === 'payday') { ic = '💵'; title = t.note || 'Payday'; sub = `Split into ${t.alloc.length} envelope${t.alloc.length === 1 ? '' : 's'}`; amt = '+' + fmt(t.amt); c = 'in'; }
+  else if (t.kind === 'income') { ic = '💰'; title = t.note || 'Extra money'; sub = 'Into ' + nameOf(t.to, t); amt = '+' + fmt(t.amt); c = 'in'; }
+  else if (t.kind === 'spend') { ic = emojiOf(t.from, t); title = t.note || 'Spent'; sub = 'From ' + nameOf(t.from, t); amt = '-' + fmt(t.amt); c = 'out'; }
+  else { ic = '🔀'; title = t.note || 'Moved'; sub = `${nameOf(t.from, t)} → ${nameOf(t.to, t)}`; amt = fmt(t.amt); c = 'mv'; }
+  const time = new Date(t.at).toLocaleTimeString('en-US', {hour:'numeric', minute:'2-digit'});
+  return `<button class="tx${t.undone ? ' undone' : ''}" data-tx="${t.id}" style="--i:${i}"><div class="ic">${ic}</div><div class="tt"><b>${esc(title)}</b><span>${esc(sub)} · ${time}${t.undone ? ' · undone' : ''}</span></div><div class="tv2 ${c}">${amt}</div></button>`;
+}
+function txListHTML(list) {
+  if (!list.length) return `<div class="none">Nothing here yet.</div>`;
+  let h = '', last = '';
+  list.forEach((t, i) => { const d = dayLabel(t.at); if (d !== last) { h += `<div class="day">${d}</div>`; last = d; } h += txRow(t, Math.min(i, 15)); });
+  return h;
+}
+$('#sheet').addEventListener('click', ev => { const b = ev.target.closest('[data-tx]'); if (b) openTx(b.dataset.tx); });
+function renderHist() {
+  const since = sinceDate(), live = S.tx.filter(t => !t.undone && (!since || new Date(t.at) >= since));
+  const inn = live.filter(t => t.kind === 'payday' || (t.kind === 'income')).reduce((a, t) => a + t.amt, 0);
+  const out = live.filter(t => t.kind === 'spend').reduce((a, t) => a + t.amt, 0);
+  const rows = S.envelopes.map(e => ({e, s:spentSince(e.id)})).filter(x => x.s > 0 || x.e.plan > 0);
+  $('#periodCard').innerHTML = `<div class="card"><h4>${since ? 'Since payday, ' + since.toLocaleDateString('en-US', {month:'short', day:'numeric'}) : 'So far'}</h4>
+    <div class="pc-nums"><div><b id="hIn">${fmt(inn)}</b><span>Came in</span></div><div><b id="hOut">${fmt(out)}</b><span>Spent</span></div><div><b>${fmt(totalInEnv() + S.cash)}</b><span>Still have</span></div></div>
+    <div class="pbar">${rows.map(x => `<div class="pr"><div class="pn">${x.e.emoji} ${esc(x.e.name)}</div><div class="pt"><i data-w="${x.e.plan ? clamp(x.s / x.e.plan, 0, 1) * 100 : (x.s ? 100 : 0)}"></i></div><div class="pv">${fmt(x.s)}</div></div>`).join('')}</div>
+    ${rows.length ? '<div class="note" style="margin:8px 0 0">Bars show spending against each payday amount.</div>' : ''}</div>`;
+  requestAnimationFrame(() => requestAnimationFrame(() => $$('#periodCard .pt i').forEach(i => i.style.width = i.dataset.w + '%')));
+  $('#histList').innerHTML = txListHTML(S.tx.slice(0, 300));
+}
+$('#histList').addEventListener('click', ev => { const b = ev.target.closest('[data-tx]'); if (b) openTx(b.dataset.tx); });
+function openTx(tid) {
+  const t = S.tx.find(x => x.id === tid); if (!t) return;
+  const when = new Date(t.at).toLocaleString('en-US', {weekday:'long', month:'short', day:'numeric', hour:'numeric', minute:'2-digit'});
+  let body = '';
+  if (t.kind === 'payday') body = `<div class="split">${t.alloc.map(a => `<div class="srow"><div class="se" style="--c:${env(a.id)?.color || '#ddd'}">${emojiOf(a.id, t)}</div><div class="sn">${esc(nameOf(a.id, t))}</div><b>${fmt(a.amt)}</b></div>`).join('')}${t.loose ? `<div class="srow"><div class="se" style="--c:#fff1c2">💵</div><div class="sn">Loose cash</div><b>${fmt(t.loose)}</b></div>` : ''}</div>`;
+  const sh = openSheet(`<h2>${esc(t.note || {payday:'Payday', income:'Extra money', spend:'Spent', move:'Moved'}[t.kind])}</h2>
+    <div class="bigamt">${fmt(t.amt)}</div><div class="sub">${when}</div>
+    ${t.kind === 'spend' ? `<div class="sub">From ${esc(nameOf(t.from, t))}</div>` : ''}
+    ${t.kind === 'income' ? `<div class="sub">Into ${esc(nameOf(t.to, t))}</div>` : ''}
+    ${t.kind === 'move' ? `<div class="sub">${esc(nameOf(t.from, t))} → ${esc(nameOf(t.to, t))}</div>` : ''}
+    ${body}
+    ${t.undone ? '<div class="tip">This one was undone.</div>' : canUndo(t) ? `<button class="btn ghost" id="tUndo">↩️ Undo this</button><div class="note" style="text-align:center">Undo puts the money back where it came from.</div>` : '<div class="note">This can\'t be undone because an envelope it used was deleted.</div>'}`);
+  $('#tUndo', sh)?.addEventListener('click', () => {
+    const b = $('#tUndo', sh);
+    if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Tap again to undo'; b.classList.add('red'); return; }
+    if (undoTx(t)) { closeSheet().then(() => { renderAll(); sfx('swish'); toast('Undone ↩️'); }); }
+  });
+}
+
+/* ---------------- more ---------------- */
+function renderMore() {
+  const pin = !!S.settings.pin;
+  $('#moreBody').innerHTML = `
+    ${standalone() ? '' : `<div class="install-tip"><b>Put me on your Home Screen:</b> tap Share in Safari, then Add to Home Screen. Use that icon from then on, because Safari and the Home Screen app keep separate envelopes.</div>`}
+    <div class="grp">You</div>
+    <button class="set" data-a="name"><span class="si">👋</span>Your name<span class="sv">${esc(S.name || 'Add')}</span></button>
+    <button class="set" data-a="period"><span class="si">📅</span>Paydays<span class="sv">${PERIODS[S.period]}${S.usualPay ? ' · ' + fmt(S.usualPay) : ''}</span></button>
+    <button class="set" data-a="envs"><span class="si">✉️</span>Envelopes<span class="sv">${S.envelopes.length} · ${fmt(S.envelopes.reduce((a, e) => a + e.plan, 0))} a payday</span></button>
+    <div class="grp">Lock</div>
+    <button class="set" data-a="pin"><span class="si">🔒</span>Passcode<span class="sv">${pin ? 'On' : 'Off'}</span></button>
+    ${pin ? `<button class="set" data-a="lockafter"><span class="si">⏱️</span>Lock after<span class="sv">${S.settings.lockAfter === 0 ? 'Right away' : S.settings.lockAfter === 60 ? '1 minute' : '5 minutes'}</span></button>` : ''}
+    <div class="grp">Fun</div>
+    <button class="set" data-a="sound"><span class="si">${S.settings.sound ? '🔊' : '🔈'}</span>Sounds<span class="sv">${S.settings.sound ? 'On' : 'Off'}</span></button>
+    <button class="set" data-a="motion"><span class="si">✨</span>Animations<span class="sv">${calm() ? 'Calm' : 'Full'}</span></button>
+    <button class="set" data-a="party"><span class="si">🎊</span>Throw confetti<span class="sv">Just because</span></button>
+    <div class="grp">Your data</div>
+    <button class="set" data-a="backup"><span class="si">💾</span>Save a backup file</button>
+    <button class="set" data-a="restore"><span class="si">📂</span>Restore from a backup</button>
+    <div class="note">Your envelopes are saved only on this phone. Nothing is sent anywhere. A backup file is how you move them to a new phone or keep them safe.</div>
+    <div class="grp">App</div>
+    <button class="set" data-a="update"><span class="si">🔄</span>Check for updates<span class="sv">Version ${VERSION}</span></button>
+    <button class="set danger" data-a="erase"><span class="si">🗑️</span>Erase everything</button>
+    <input type="file" id="restoreFile" accept=".json,application/json,text/plain" class="hidden">`;
+}
+$('#moreBody').addEventListener('click', ev => {
+  const a = ev.target.closest('[data-a]')?.dataset.a; if (!a) return;
+  sfx('tap');
+  if (a === 'name') nameSheet();
+  else if (a === 'period') periodSheet();
+  else if (a === 'envs') manageEnvs();
+  else if (a === 'pin') pinSheet();
+  else if (a === 'lockafter') { const o = [0, 60, 300]; S.settings.lockAfter = o[(o.indexOf(S.settings.lockAfter) + 1) % 3]; save(); renderMore(); }
+  else if (a === 'sound') { S.settings.sound = !S.settings.sound; save(); renderMore(); if (S.settings.sound) sfx('chaching'); }
+  else if (a === 'motion') { S.settings.motion = calm() ? 'full' : 'calm'; document.body.classList.toggle('calm', calm()); save(); renderMore(); if (!calm()) confetti(60); }
+  else if (a === 'party') { confetti(); sfx('chaching'); }
+  else if (a === 'backup') exportBackup();
+  else if (a === 'restore') $('#restoreFile').click();
+  else if (a === 'update') checkUpdate();
+  else if (a === 'erase') eraseSheet();
+});
+$('#moreBody').addEventListener('change', ev => { if (ev.target.id === 'restoreFile' && ev.target.files[0]) readBackup(ev.target.files[0]).finally(() => { ev.target.value = ''; }); });
+
+function nameSheet() {
+  const sh = openSheet(`<h2>What should I call you?</h2><label class="field"><span>Your name</span><input id="nIn" maxlength="30" value="${esc(S.name)}" autocomplete="off"></label><button class="btn" id="nGo">Save</button>`);
+  $('#nGo', sh).addEventListener('click', () => { S.name = $('#nIn', sh).value.trim(); save(); closeSheet().then(() => { renderAll(); cls($('#hello'), 'wiggle'); }); });
+}
+function periodSheet() {
+  let p = S.period;
+  const sh = openSheet(`<h2>Paydays</h2><div class="seg wrap" id="pp">${Object.entries(PERIODS).map(([k, v]) => `<button data-p="${k}" class="${k === p ? 'on' : ''}">${v}</button>`).join('')}</div>
+    <label class="field"><span>Usual paycheck (fills in on Payday)</span><input id="up" inputmode="decimal" value="${S.usualPay ? plain(S.usualPay) : ''}" placeholder="$0"></label>
+    <div class="note">Each envelope's amount is per payday.</div><button class="btn" id="pGo2">Save</button>`);
+  $('#pp', sh).addEventListener('click', ev => { const b = ev.target.closest('button'); if (!b) return; p = b.dataset.p; $$('#pp button', sh).forEach(x => x.classList.toggle('on', x === b)); sfx('tap'); });
+  $('#pGo2', sh).addEventListener('click', () => { S.period = p; S.usualPay = parseMoney($('#up', sh).value); save(); closeSheet().then(renderAll); });
+}
+function manageEnvs() {
+  const draw = () => `<h2>Envelopes</h2><div id="mList">${S.envelopes.map((e, i) => `<div class="erow" data-id="${e.id}"><div class="se" style="--c:${e.color}">${e.emoji}</div><div class="en">${esc(e.name)}<div class="note" style="margin:0">${fmt(e.plan)} a payday</div></div>
+      <button data-m="up" ${i === 0 ? 'disabled style="opacity:.3"' : ''}>↑</button><button data-m="down" ${i === S.envelopes.length - 1 ? 'disabled style="opacity:.3"' : ''}>↓</button><button data-m="edit">✏️</button></div>`).join('') || '<div class="none">No envelopes yet.</div>'}</div>
+    <button class="btn" id="mAdd">＋ New envelope</button><div class="note">Payday fills envelopes from the top down, so put the must-pays first.</div>`;
+  const sh = openSheet(draw());
+  const bind = () => {
+    $('#mList', sh).onclick = ev => {
+      const b = ev.target.closest('[data-m]'); if (!b) return;
+      const id = b.closest('.erow').dataset.id, i = S.envelopes.findIndex(e => e.id === id);
+      if (b.dataset.m === 'edit') return editEnv(id);
+      const j = b.dataset.m === 'up' ? i - 1 : i + 1; if (j < 0 || j >= S.envelopes.length) return;
+      [S.envelopes[i], S.envelopes[j]] = [S.envelopes[j], S.envelopes[i]]; save(); sfx('pop');
+      sh.innerHTML = `<div class="grab"></div><button class="x" data-a="close">✕</button>` + draw(); bind(); renderGrid();
+    };
+    $('#mAdd', sh).onclick = () => editEnv(null);
+  };
+  bind();
+}
+
+/* ---------------- passcode ---------------- */
+async function hashPin(pin, salt) {
+  const data = new TextEncoder().encode(salt + ':' + pin);
+  if (crypto?.subtle) { const h = await crypto.subtle.digest('SHA-256', data); return Array.from(new Uint8Array(h)).map(b => b.toString(16).padStart(2, '0')).join(''); }
+  let h = 5381; for (const b of data) h = ((h << 5) + h + b) | 0; return 'x' + (h >>> 0).toString(16);
+}
+function pinPad(root, onDone, title) {
+  let code = '';
+  root.innerHTML = `<div class="lk-env">✉️</div><div class="lk-t">${title}</div><div class="dots">${'<i></i>'.repeat(4)}</div>
+    <div class="keypad">${[1,2,3,4,5,6,7,8,9,'',0,'⌫'].map(k => `<button type="button" class="${k === '' ? 'blank' : ''}" data-k="${k}">${k}</button>`).join('')}</div>`;
+  const dots = () => $$('.dots i', root).forEach((d, i) => d.classList.toggle('on', i < code.length));
+  $('.keypad', root).addEventListener('click', async ev => {
+    const b = ev.target.closest('button'); if (!b || b.classList.contains('blank')) return;
+    const k = b.dataset.k; sfx('tap');
+    if (k === '⌫') code = code.slice(0, -1); else if (code.length < 4) code += k;
+    dots();
+    if (code.length === 4) { const c = code; await wait(120); const ok = await onDone(c); if (!ok) { cls($('.dots', root), 'shake', 450); sfx('error'); } code = ''; dots(); }
+  });
+}
+function pinSheet() {
+  const has = !!S.settings.pin;
+  const sh = openSheet(`<h2>Passcode</h2><div class="note">A 4-digit code keeps other people's eyes off your envelopes when they pick up your phone. If you forget it, the only way back in is to erase the app, so keep a backup file.</div>
+    ${has ? `<button class="btn" id="pcChange">Change passcode</button><button class="btn ghost" id="pcOff">Turn passcode off</button>` : `<button class="btn" id="pcOn">Turn passcode on</button>`}`);
+  const askNew = async () => {
+    const first = await askPin('Pick a 4-digit code');
+    if (!first) return;
+    const again = await askPin('Type it once more');
+    if (again !== first) { toast("Those didn't match. Try again."); sfx('error'); return; }
+    const salt = uid(); S.settings.pin = {salt, hash:await hashPin(first, salt)}; save(); renderMore(); sfx('unlock'); toast('Passcode is on 🔒');
+  };
+  const checkOld = async () => { const c = await askPin('Type your current code'); if (!c) return false; const ok = await hashPin(c, S.settings.pin.salt) === S.settings.pin.hash; if (!ok) { toast('That code is not right'); sfx('error'); } return ok; };
+  $('#pcOn', sh)?.addEventListener('click', () => closeSheet().then(askNew));
+  $('#pcChange', sh)?.addEventListener('click', () => closeSheet().then(async () => { if (await checkOld()) await askNew(); }));
+  $('#pcOff', sh)?.addEventListener('click', () => closeSheet().then(async () => { if (await checkOld()) { S.settings.pin = null; save(); renderMore(); toast('Passcode is off'); } }));
+}
+function askPin(title) {
+  return new Promise(res => {
+    const L = $('#lock'); L.classList.remove('hidden');
+    pinPad(L, async c => { L.classList.add('hidden'); res(c); return true; }, title);
+    const cancel = document.createElement('button'); cancel.className = 'lk-forgot'; cancel.textContent = 'Cancel';
+    cancel.onclick = () => { L.classList.add('hidden'); res(null); }; L.appendChild(cancel);
+  });
+}
+let locked = false;
+function showLock() {
+  if (!S.settings.pin || locked) return;
+  locked = true; closeSheet();
+  const L = $('#lock'); L.classList.remove('hidden');
+  pinPad(L, async c => {
+    if (await hashPin(c, S.settings.pin.salt) !== S.settings.pin.hash) return false;
+    sfx('unlock'); locked = false;
+    if (!calm()) await L.animate([{opacity:1, transform:'scale(1)'}, {opacity:0, transform:'scale(1.08)'}], {duration:280, easing:'ease-in', fill:'both'}).finished;
+    L.classList.add('hidden'); L.getAnimations().forEach(a => a.cancel());
+    renderAll(true); maybeReload();
+    return true;
+  }, S.name ? `Hi ${esc(S.name)}, type your code` : 'Type your code');
+  const f = document.createElement('button'); f.className = 'lk-forgot'; f.textContent = 'Forgot your code?';
+  f.onclick = () => {
+    if (!f.dataset.sure) { f.dataset.sure = 1; f.textContent = 'Tap again to erase everything and start over. A backup file can bring your envelopes back.'; return; }
+    S = blank(); saveNow(); locked = false; L.classList.add('hidden'); startWelcome();
+  };
+  L.appendChild(f);
+}
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { hiddenAt = Date.now(); saveNow(); if (S.settings.pin && S.settings.lockAfter === 0 && S.setupDone) showLock(); }
+  else {
+    if (S.settings.pin && S.setupDone && hiddenAt && Date.now() - hiddenAt >= S.settings.lockAfter * 1000) showLock();
+    if (!locked) renderHeader();
+    swReg?.update().catch(() => {});
+  }
+});
+window.addEventListener('pagehide', () => saveNow());
+
+/* ---------------- backup ---------------- */
+function exportBackup() {
+  const data = {app:'envelopes', version:VERSION, exportedAt:new Date().toISOString(), state:{...S, settings:{...S.settings, pin:null}}};
+  const name = `envelopes-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  const blob = new Blob([JSON.stringify(data, null, 1)], {type:'application/json'});
+  const dl = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000); toast('Backup saved 💾'); };
+  try {
+    const file = new File([blob], name, {type:'application/json'});
+    if (navigator.canShare && navigator.canShare({files:[file]})) { navigator.share({files:[file], title:'Envelopes backup'}).then(() => toast('Backup saved 💾')).catch(e => { if (e.name !== 'AbortError') dl(); }); return; }
+  } catch (e) {}
+  dl();
+}
+async function readBackup(file) {
+  let obj;
+  const readText = f => f.text ? f.text() : new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r.readAsText(f); });
+  try { obj = JSON.parse(await readText(file)); } catch (e) { toast("That file isn't an Envelopes backup"); sfx('error'); return; }
+  if (!obj || obj.app !== 'envelopes' || !obj.state || !Array.isArray(obj.state.envelopes)) { toast("That file isn't an Envelopes backup"); sfx('error'); return; }
+  const st = normalize(obj.state), when = obj.exportedAt ? new Date(obj.exportedAt).toLocaleDateString('en-US', {month:'short', day:'numeric', year:'numeric'}) : 'an earlier day';
+  const sh = openSheet(`<h2>Restore this backup?</h2><p>It's from ${when}, with ${st.envelopes.length} envelopes holding ${fmt(st.envelopes.reduce((a, e) => a + e.bal, 0) + st.cash)}.</p>
+    <p>It replaces everything in the app right now. Your passcode stays as it is.</p><button class="btn" id="rGo">Restore it</button>`);
+  $('#rGo', sh).addEventListener('click', () => {
+    const pin = S.settings.pin; S = st; S.settings.pin = pin; S.setupDone = true; save(); clearInterval(welcomeTimer);
+    $('#welcome').classList.add('hidden');
+    closeSheet().then(() => { firstRender = true; setView('env'); renderAll(true); confetti(); sfx('chaching'); toast('Welcome back! Restored ✨'); });
+  });
+}
+function eraseSheet() {
+  const sh = openSheet(`<h2>Erase everything?</h2><p>All envelopes, history and settings on this phone go away. Save a backup file first if you might want them back.</p>
+    <button class="btn ghost" id="erBk">💾 Save a backup first</button><button class="btn red" id="erGo">Erase it all</button>`);
+  $('#erBk', sh).addEventListener('click', exportBackup);
+  $('#erGo', sh).addEventListener('click', () => {
+    const b = $('#erGo', sh); if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Tap again to erase'; sfx('error'); return; }
+    S = blank(); saveNow(); closeSheet().then(startWelcome);
+  });
+}
+
+/* ---------------- first run ---------------- */
+function standalone() { return navigator.standalone === true || (window.matchMedia && matchMedia('(display-mode: standalone)').matches); }
+let welcomeTimer = null;
+function startWelcome() {
+  const W = $('#welcome'); W.classList.remove('hidden');
+  const picks = STARTERS.map(s => ({...s, on:!!s.on}));
+  const d = {name:S.name || '', period:S.period || 'biweekly', usualPay:S.usualPay || 0};
+  let step = 0;
+  const dots = n => `<div class="steps">${[0, 1, 2, 3].map(i => `<i class="${i === n ? 'on' : ''}"></i>`).join('')}</div>`;
+  const hero = `<div class="hero"><div class="env" id="hero" style="--c:#ffd166"><div class="cash">${cashHTML(3)}</div><div class="pocket"></div><div class="flap"></div><div class="stamp">💵</div></div></div>`;
+  const draw = () => {
+    clearInterval(welcomeTimer);
+    if (step === 0) {
+      W.innerHTML = `<div class="wstep">${hero}<h1>Your money, in envelopes ✉️</h1>
+        <p>Just like cash envelopes: every payday, give each dollar a job. Groceries, rent, gas. Then spend only what's in the envelope.</p>
+        <p>Everything stays on this phone. Nothing gets sent anywhere.</p>
+        ${standalone() ? '' : `<div class="install-tip"><b>First, put me on your Home Screen:</b> tap Share, then Add to Home Screen, and open me from that icon. Safari and the Home Screen app keep separate envelopes.</div>`}
+        <button class="btn gold" data-go="1">Let's go 👉</button>
+        <button class="link" data-a="restore">I have a backup file</button><input type="file" id="wFile" accept=".json,application/json,text/plain" class="hidden"></div>`;
+      let o = false; welcomeTimer = setInterval(() => { const h = $('#hero'); if (!h) return; o = !o; h.classList.toggle('open', o); if (o) sfx('flap'); }, 1400);
+    } else if (step === 1) {
+      W.innerHTML = `<div class="wstep">${dots(0)}<h1>Hi! What should I call you?</h1>
+        <label class="field"><span>Your name (optional)</span><input id="wName" maxlength="30" value="${esc(d.name)}" autocomplete="off"></label>
+        <h1 style="font-size:24px;margin-top:22px">How often do you get paid?</h1>
+        <div class="seg wrap" id="wPer">${Object.entries(PERIODS).map(([k, v]) => `<button data-p="${k}" class="${k === d.period ? 'on' : ''}">${v}</button>`).join('')}</div>
+        <label class="field" style="margin-top:14px"><span>About how much is a paycheck? (optional, just a guess is fine)</span><input id="wPay" inputmode="decimal" value="${d.usualPay ? plain(d.usualPay) : ''}" placeholder="$0"></label>
+        <button class="btn gold" data-go="2">Next 👉</button></div>`;
+    } else if (step === 2) {
+      W.innerHTML = `<div class="wstep">${dots(1)}<h1>Pick your envelopes</h1><p>Tap to pick. You can add, rename or delete them any time.</p>
+        <div class="chips" id="wPick">${picks.map((p, i) => `<button class="chip${p.on ? ' on' : ''}" data-i="${i}">${p.emoji} ${esc(p.name)}</button>`).join('')}</div>
+        <div class="row" style="margin-top:14px"><label class="field" style="flex:1;margin:0"><input id="wNew" maxlength="40" placeholder="Make your own…" autocomplete="off"></label><button class="btn small" style="width:auto;margin:0;padding:13px 16px" id="wAdd">Add</button></div>
+        <button class="btn gold" data-go="3">Next 👉</button><button class="link" data-go="1">Back</button></div>`;
+    } else if (step === 3) {
+      const on = picks.filter(p => p.on);
+      W.innerHTML = `<div class="wstep">${dots(2)}<h1>How much goes in each one per payday?</h1><p>Make your best guess. These are just plans, and you can change them later.</p>
+        <div class="split" id="wSplit">${on.map(p => `<div class="srow" data-n="${esc(p.name)}"><div class="se" style="--c:${COLORS[picks.indexOf(p) % COLORS.length]}">${p.emoji}</div><div class="sn">${esc(p.name)}</div>
+          <div class="stepper"><button type="button" data-d="-500">−</button><input inputmode="decimal" value="${p.plan ? plain(p.plan) : ''}"><button type="button" data-d="500">+</button></div></div>`).join('')}</div>
+        <div class="card" style="margin-top:14px" id="wTot"></div>
+        <button class="btn gold" data-go="4">Make my envelopes ✉️</button><button class="link" data-go="2">Back</button></div>`;
+      paintTot();
+    } else {
+      W.innerHTML = `<div class="wstep" style="text-align:center">${dots(3)}${hero}<h1>You're all set${d.name ? ', ' + esc(d.name) : ''}! 🎉</h1>
+        <p>When money comes in, tap the big gold <b>Payday!</b> button and watch it fly into your envelopes. When you buy something, tap the envelope and spend from it.</p>
+        <button class="btn gold" id="wDone">Open my envelopes</button></div>`;
+      setTimeout(() => { $('#hero')?.classList.add('open'); sfx('chaching'); confetti(); }, 400);
+    }
+  };
+  const paintTot = () => {
+    const on = picks.filter(p => p.on), tot = on.reduce((a, p) => a + p.plan, 0);
+    const el = $('#wTot'); if (!el) return;
+    el.innerHTML = `<div class="pc-nums"><div><b>${fmt(tot)}</b><span>Planned each payday</span></div>${d.usualPay ? `<div><b style="color:${tot > d.usualPay ? '#ffb4a8' : '#9cf0b9'}">${fmt(d.usualPay - tot)}</b><span>${tot > d.usualPay ? 'Over your paycheck' : 'Left over for loose cash'}</span></div>` : ''}</div>`;
+  };
+  W.onclick = ev => {
+    const go = ev.target.closest('[data-go]');
+    if (ev.target.closest('[data-a="restore"]')) { $('#wFile').click(); return; }
+    if (step === 1) { d.name = $('#wName')?.value.trim() ?? d.name; d.usualPay = parseMoney($('#wPay')?.value); const p = ev.target.closest('[data-p]'); if (p) { d.period = p.dataset.p; $$('#wPer button').forEach(b => b.classList.toggle('on', b === p)); sfx('tap'); } }
+    if (step === 2) {
+      const c = ev.target.closest('[data-i]'); if (c) { const p = picks[+c.dataset.i]; p.on = !p.on; c.classList.toggle('on', p.on); sfx(p.on ? 'pop' : 'tap'); if (!calm()) cls(c, 'wiggle', 500); }
+      if (ev.target.closest('#wAdd')) { const v = $('#wNew').value.trim(); if (v) { picks.push({name:v, emoji:EMOJIS[(picks.length * 7) % EMOJIS.length], plan:0, on:true}); sfx('pop'); draw(); $('#wNew')?.focus(); } }
+      if (go && +go.dataset.go === 3 && !picks.some(p => p.on)) { toast('Pick at least one envelope'); sfx('error'); return; }
+    }
+    if (step === 3) {
+      const b = ev.target.closest('[data-d]');
+      if (b) { const r = b.closest('.srow'), p = picks.find(x => x.name === r.dataset.n); p.plan = Math.max(0, p.plan + (+b.dataset.d)); $('input', r).value = p.plan ? plain(p.plan) : ''; sfx('tap'); paintTot(); }
+    }
+    if (ev.target.closest('#wDone')) { finish(); return; }
+    if (go) {
+      const n = +go.dataset.go;
+      if (step === 3 && n === 4) build();
+      sfx('pop'); step = n; draw(); W.scrollTo(0, 0);
+    }
+  };
+  W.oninput = ev => {
+    if (step === 3) { const r = ev.target.closest('.srow'); if (r) { const p = picks.find(x => x.name === r.dataset.n); p.plan = parseMoney(ev.target.value); paintTot(); } }
+    if (step === 1 && ev.target.id === 'wPay') d.usualPay = parseMoney(ev.target.value);
+  };
+  W.onchange = ev => { if (ev.target.id === 'wFile' && ev.target.files[0]) readBackup(ev.target.files[0]).finally(() => { ev.target.value = ''; }); };
+  W.onkeydown = ev => { if (ev.key === 'Enter' && ev.target.id === 'wNew') { ev.preventDefault(); $('#wAdd').click(); } };
+  const build = () => {
+    S.name = d.name; S.period = d.period; S.usualPay = d.usualPay;
+    S.envelopes = picks.filter(p => p.on).map(p => ({id:uid(), name:p.name, emoji:p.emoji, color:COLORS[picks.indexOf(p) % COLORS.length], plan:p.plan, bal:0, createdAt:Date.now(), updatedAt:Date.now()}));
+    S.setupDone = true; save();
+  };
+  const finish = () => {
+    clearInterval(welcomeTimer);
+    const go = () => { W.classList.add('hidden'); W.getAnimations().forEach(a => a.cancel()); firstRender = true; view = ''; setView('env'); renderAll(true); };
+    if (calm()) return go();
+    W.animate([{opacity:1}, {opacity:0}], {duration:300, fill:'both'}).finished.then(go);
+  };
+  draw();
+}
+
+/* ---------------- main wiring ---------------- */
+$('#tabs').addEventListener('click', ev => { const b = ev.target.closest('button'); if (b) setView(b.dataset.view); });
+$('#paydayBtn').addEventListener('click', () => paydayFlow());
+$('#addEnvBtn').addEventListener('click', () => editEnv(null));
+$('#looseBtn').addEventListener('click', () => openAccount('loose'));
+$('#envGrid').addEventListener('click', ev => {
+  if (ev.target.closest('[data-a="hidetip"]')) { S.settings.hideTip = true; save(); renderGrid(); return; }
+  const el = ev.target.closest('.env'); if (!el || busy) return;
+  el.classList.add('open'); sfx('flap');
+  setTimeout(() => { el.classList.remove('open'); openAccount(el.dataset.id); }, calm() ? 0 : 230);
+});
+
+/* ---------------- updates (service worker) ---------------- */
+let swReg = null, pendingReload = false, reloading = false;
+function maybeReload() { if (pendingReload && !sheetOpen && !busy && !reloading) doReload(); }
+async function doReload() { reloading = true; await saveNow(); location.reload(); }
+async function checkUpdate() {
+  if (!swReg) { toast('Updates work once the app is on its website'); return; }
+  toast('Checking…');
+  try { await swReg.update(); } catch (e) { toast("Couldn't check right now. Try again with internet."); return; }
+  await wait(1200);
+  if (swReg.installing || swReg.waiting || pendingReload) toast('Updating… ✨'); else toast(`You're on the newest version (${VERSION})`);
+}
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  let hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController) { hadController = true; return; }
+    pendingReload = true; maybeReload();
+  });
+  navigator.serviceWorker.register('sw.js', {updateViaCache:'none'}).then(r => { swReg = r; }).catch(() => {});
+}
+
+/* ---------------- start ---------------- */
+(async () => {
+  const saved = await load();
+  S = normalize(saved);
+  document.body.classList.toggle('calm', calm());
+  try { navigator.storage?.persist?.(); } catch (e) {}
+  const last = localStorage.getItem('envelopes-version');
+  if (last && last !== VERSION && S.setupDone) setTimeout(() => toast(`Updated to ${VERSION} ✨`), 900);
+  try { localStorage.setItem('envelopes-version', VERSION); } catch (e) {}
+  $('#paydayBtn').classList.toggle('gone', false);
+  if (!S.setupDone) { renderHeader(); startWelcome(); return; }
+  renderAll(true);
+  if (S.settings.pin) showLock();
+})();
+
+// tiny hook for tests
+window.__envelopes = {get S() { return S; }, doPayday, doSpend, doMove, doIncome, undoTx, fillToPlan, normalize, VERSION};
+})();
