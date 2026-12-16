@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Envelopes</title>
+<meta name="description" content="A fun cash envelope budget that lives only on your phone.">
+<meta name="theme-color" content="#0f4a35">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Envelopes">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+  <header class="top">
+    <div class="hello" id="hello">Envelopes</div>
+    <div class="totals">
+      <div class="total-card" id="totalCard">
+        <div class="tl">In your envelopes</div>
+        <div class="tv" id="totalInEnv">$0.00</div>
+      </div>
+      <button class="loose" id="looseBtn" aria-label="Loose cash">
+        <div class="stack" id="looseStack"></div>
+        <div class="ll">Loose cash</div>
+        <div class="lv" id="looseVal">$0.00</div>
+      </button>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="view active" id="view-env">
+      <div class="grid" id="envGrid"></div>
+      <button class="add-env" id="addEnvBtn"><span>＋</span> New envelope</button>
+    </section>
+    <section class="view" id="view-hist">
+      <div id="periodCard"></div>
+      <div id="histList"></div>
+    </section>
+    <section class="view" id="view-more">
+      <div id="moreBody"></div>
+    </section>
+  </main>
+
+  <button class="payday" id="paydayBtn"><span class="pd-ico">💵</span><span>Payday!</span></button>
+
+  <nav class="tabs" id="tabs">
+    <button data-view="env" class="on"><span class="ti">✉️</span><span>Envelopes</span></button>
+    <button data-view="hist"><span class="ti">📜</span><span>History</span></button>
+    <button data-view="more"><span class="ti">⚙️</span><span>More</span></button>
+  </nav>
+</div>
+
+<div id="sheetWrap" class="sheet-wrap" aria-hidden="true">
+  <div class="sheet-bg" id="sheetBg"></div>
+  <div class="sheet" id="sheet" role="dialog" aria-modal="true"></div>
+</div>
+
+<div id="fx" class="fx"></div>
+<canvas id="confetti" class="confetti"></canvas>
+<div id="toast" class="toast"></div>
+<div id="lock" class="lock hidden"></div>
+<div id="welcome" class="welcome hidden"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
