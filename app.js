@@ -2,7 +2,7 @@
    Nothing here talks to a server. All numbers are saved in this browser's own storage. */
 (() => {
 'use strict';
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 const STORE_KEY = 'envelopes-state';
 const DB_NAME = 'envelopes-app';
 
@@ -40,7 +40,7 @@ const SOURCES = ['Paycheck','Side job','Tips','Gift','Other'];
 function blank() {
   return {v:1, setupDone:false, name:'', period:'biweekly', usualPay:0, cash:0, envelopes:[], tx:[], lastPayday:null,
     bank:{bal:null, asOf:null, src:'', cap:true, tx:[], importedAt:null, sortFrom:null},
-    settings:{sound:true, motion:'full', pin:null, lockAfter:60, hideTip:false, favAmt:2000, startQuick:false}, createdAt:Date.now(), updatedAt:0};
+    settings:{sound:true, motion:'full', pin:null, lockAfter:60, hideTip:false, hidePinTip:false, favAmt:2000, startQuick:false}, createdAt:Date.now(), updatedAt:0};
 }
 function normalize(o) {
   const b = blank();
@@ -381,8 +381,10 @@ function favAdd(id) {
 function renderGrid(enterAll = false) {
   const g = $('#envGrid');
   const tip = (!standalone() && !S.settings.hideTip) ? `<div class="install-tip" style="grid-column:1/-1"><b>Tip:</b> add me to your Home Screen (Share, then Add to Home Screen) and use that icon. Safari and the Home Screen app keep separate envelopes. <button class="link" data-a="hidetip" style="color:var(--gold);padding:6px 0 0;text-align:left">Got it</button></div>` : '';
+  const lockTip = (S.setupDone && !S.settings.pin && !S.settings.hidePinTip) ? `<div class="lock-tip" style="grid-column:1/-1"><div class="lt-ico">🔒</div><div class="lt-body"><b>Lock your envelopes</b><span>${bankSet() ? 'Your bank balance and spending are in here.' : 'Your budget is in here.'} A 4-digit passcode keeps it private when someone picks up your phone.</span>
+    <div class="lt-b"><button type="button" class="lt-on" data-a="pinon">Turn on a passcode</button><button type="button" class="lt-no" data-a="hidepintip">Not now</button></div></div></div>` : '';
   if (!S.envelopes.length) { g.innerHTML = tip + `<div class="empty-state">No envelopes yet.<br>Tap New envelope to make one.</div>`; return; }
-  g.innerHTML = tip + S.envelopes.map((e, i) => envHTML(e, i, enterAll || firstRender)).join('') + `<div class="grid-hint">Tap an envelope to spend or add. Hold one to pour money in, or drag your loose cash onto it. 💸</div>`;
+  g.innerHTML = tip + lockTip + S.envelopes.map((e, i) => envHTML(e, i, enterAll || firstRender)).join('') + `<div class="grid-hint">Tap an envelope to spend or add. Hold one to pour money in, or drag your loose cash onto it. 💸</div>`;
   $$('.env.enter', g).forEach(el => el.addEventListener('animationend', () => el.classList.remove('enter'), {once:true}));
   firstRender = false;
 }
@@ -945,6 +947,9 @@ function renderMore() {
   const pin = !!S.settings.pin;
   $('#moreBody').innerHTML = `
     ${standalone() ? '' : `<div class="install-tip"><b>Put me on your Home Screen:</b> tap Share in Safari, then Add to Home Screen. Use that icon from then on, because Safari and the Home Screen app keep separate envelopes.</div>`}
+    <div class="grp">Lock</div>
+    <button class="set${pin ? '' : ' hl'}" data-a="pin"><span class="si">🔒</span>Passcode<span class="sv">${pin ? 'On' : 'Off · tap to turn on'}</span></button>
+    ${pin ? `<button class="set" data-a="lockafter"><span class="si">⏱️</span>Lock after<span class="sv">${S.settings.lockAfter === 0 ? 'Right away' : S.settings.lockAfter === 60 ? '1 minute' : '5 minutes'}</span></button>` : ''}
     <div class="grp">You</div>
     <button class="set" data-a="name"><span class="si">👋</span>Your name<span class="sv">${esc(S.name || 'Add')}</span></button>
     <button class="set" data-a="period"><span class="si">📅</span>Paydays<span class="sv">${PERIODS[S.period]}${S.usualPay ? ' · ' + fmt(S.usualPay) : ''}</span></button>
@@ -953,9 +958,6 @@ function renderMore() {
     <div class="grp">Quick add</div>
     <button class="set" data-a="favamt"><span class="si">⭐</span>Favorites + button<span class="sv">${fmt(S.settings.favAmt).replace('.00', '')}</span></button>
     <button class="set" data-a="startq"><span class="si">🚀</span>When I open the app<span class="sv">${S.settings.startQuick ? 'Show Quick add' : 'Show envelopes'}</span></button>
-    <div class="grp">Lock</div>
-    <button class="set" data-a="pin"><span class="si">🔒</span>Passcode<span class="sv">${pin ? 'On' : 'Off'}</span></button>
-    ${pin ? `<button class="set" data-a="lockafter"><span class="si">⏱️</span>Lock after<span class="sv">${S.settings.lockAfter === 0 ? 'Right away' : S.settings.lockAfter === 60 ? '1 minute' : '5 minutes'}</span></button>` : ''}
     <div class="grp">Fun</div>
     <button class="set" data-a="sound"><span class="si">${S.settings.sound ? '🔊' : '🔈'}</span>Sounds<span class="sv">${S.settings.sound ? 'On' : 'Off'}</span></button>
     <button class="set" data-a="motion"><span class="si">✨</span>Animations<span class="sv">${calm() ? 'Calm' : 'Full'}</span></button>
@@ -1043,19 +1045,19 @@ function pinPad(root, onDone, title) {
 }
 function pinSheet() {
   const has = !!S.settings.pin;
-  const sh = openSheet(`<h2>Passcode</h2><div class="note">A 4-digit code keeps other people's eyes off your envelopes when they pick up your phone. If you forget it, the only way back in is to erase the app, so keep a backup file.</div>
+  const sh = openSheet(`<h2>Passcode</h2><div class="note">A 4-digit code keeps other people's eyes off your envelopes when they pick up your phone. If you forget it, the only way back in is to erase the app, so keep a backup file. (Face ID only works for App Store apps, so a web app like this one uses a code.)</div>
     ${has ? `<button class="btn" id="pcChange">Change passcode</button><button class="btn ghost" id="pcOff">Turn passcode off</button>` : `<button class="btn" id="pcOn">Turn passcode on</button>`}`);
   const askNew = async () => {
     const first = await askPin('Pick a 4-digit code');
     if (!first) return;
     const again = await askPin('Type it once more');
     if (again !== first) { toast("Those didn't match. Try again."); sfx('error'); return; }
-    const salt = uid(); S.settings.pin = {salt, hash:await hashPin(first, salt)}; save(); renderMore(); sfx('unlock'); toast('Passcode is on 🔒');
+    const salt = uid(); S.settings.pin = {salt, hash:await hashPin(first, salt)}; save(); renderAll(); sfx('unlock'); toast('Passcode is on 🔒');
   };
   const checkOld = async () => { const c = await askPin('Type your current code'); if (!c) return false; const ok = await hashPin(c, S.settings.pin.salt) === S.settings.pin.hash; if (!ok) { toast('That code is not right'); sfx('error'); } return ok; };
   $('#pcOn', sh)?.addEventListener('click', () => closeSheet().then(askNew));
   $('#pcChange', sh)?.addEventListener('click', () => closeSheet().then(async () => { if (await checkOld()) await askNew(); }));
-  $('#pcOff', sh)?.addEventListener('click', () => closeSheet().then(async () => { if (await checkOld()) { S.settings.pin = null; save(); renderMore(); toast('Passcode is off'); } }));
+  $('#pcOff', sh)?.addEventListener('click', () => closeSheet().then(async () => { if (await checkOld()) { S.settings.pin = null; save(); renderAll(); toast('Passcode is off'); } }));
 }
 function askPin(title) {
   return new Promise(res => {
@@ -1241,6 +1243,8 @@ $('#favs').addEventListener('click', ev => {
 $('#favs').addEventListener('contextmenu', ev => ev.preventDefault());
 $('#envGrid').addEventListener('click', ev => {
   if (ev.target.closest('[data-a="hidetip"]')) { S.settings.hideTip = true; save(); renderGrid(); return; }
+  if (ev.target.closest('[data-a="pinon"]')) { sfx('tap'); pinSheet(); return; }
+  if (ev.target.closest('[data-a="hidepintip"]')) { S.settings.hidePinTip = true; save(); renderGrid(); toast('You can turn it on any time in More, at the top'); return; }
   const el = ev.target.closest('.env'); if (!el || busy || Date.now() < skipClickUntil) return;
   el.classList.add('open'); sfx('flap');
   setTimeout(() => { el.classList.remove('open'); quickFlow(el.dataset.id); }, calm() ? 0 : 230);
@@ -1447,6 +1451,7 @@ function bankSheet() {
     ${set ? `<div class="bigamt" id="bAmt">${fmt(bankNow())}</div><div class="sub">${esc(bankAsOf())}</div>
       <div class="bankcmp"><div><b>${fmt(inApp())}</b><span>In envelopes and loose cash</span></div><div class="${left < 0 ? 'neg' : ''}"><b>${fmt(left)}</b><span>${left < 0 ? 'More than the bank has ⚠️' : 'In the bank, not in envelopes yet'}</span></div></div>`
     : `<div class="bankhero">🏦</div><p class="note" style="text-align:center">Tell me what's in your checking account, and I'll stop you from putting more into envelopes than the bank really has. It stays on this phone.</p>`}
+    ${S.settings.pin ? '' : `<button class="set light hl" id="bLock"><span class="si">🔒</span>Keep this private with a passcode<span class="sv">Turn on ›</span></button>`}
     ${bankTodo().length ? `<button class="btn gold" id="bSort">📥 Sort ${bankTodo().length} bank ${bankTodo().length === 1 ? 'entry' : 'entries'}</button>` : ''}
     <div class="row"><button class="btn" id="bType" style="flex:1">✏️ Type my balance</button><button class="btn ghost" id="bFile" style="flex:1">📄 Bring in a bank file</button></div>
     <input type="file" id="bankFile" class="hidden">
@@ -1465,6 +1470,7 @@ function bankSheet() {
   }));
   $('#bFile', sh).addEventListener('click', () => $('#bankFile', sh).click());
   $('#bSort', sh)?.addEventListener('click', () => { sfx('tap'); sortSheet(); });
+  $('#bLock', sh)?.addEventListener('click', () => { sfx('tap'); pinSheet(); });
   $('#bankFile', sh).addEventListener('change', ev => { const f = ev.target.files[0]; if (f) importBankFile(f).finally(() => { ev.target.value = ''; }); });
   $('#bCap', sh)?.addEventListener('click', () => { S.bank.cap = !S.bank.cap; save(); sfx('tap'); bankSheet(); toast(S.bank.cap ? 'Envelopes stay under your bank balance 🛑' : 'Bank limit is off'); });
   $('#bForget', sh)?.addEventListener('click', ev => {
