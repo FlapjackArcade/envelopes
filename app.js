@@ -2,7 +2,7 @@
    Nothing here talks to a server. All numbers are saved in this browser's own storage. */
 (() => {
 'use strict';
-const VERSION = '1.4.0';
+const VERSION = '1.5.0';
 const STORE_KEY = 'envelopes-state';
 const DB_NAME = 'envelopes-app';
 
@@ -1077,7 +1077,7 @@ function showLock() {
     sfx('unlock'); locked = false;
     if (!calm()) await L.animate([{opacity:1, transform:'scale(1)'}, {opacity:0, transform:'scale(1.08)'}], {duration:280, easing:'ease-in', fill:'both'}).finished;
     L.classList.add('hidden'); L.getAnimations().forEach(a => a.cancel());
-    renderAll(true); maybeReload();
+    renderAll(true); maybeReload(); setTimeout(sfAuto, 800);
     if (wantQuick) { wantQuick = false; setTimeout(quickPick, 350); }
     return true;
   }, S.name ? `Hi ${esc(S.name)}, type your code` : 'Type your code');
@@ -1095,7 +1095,7 @@ document.addEventListener('visibilitychange', () => {
     const away = hiddenAt ? Date.now() - hiddenAt : 0;
     if (S.setupDone && S.settings.startQuick && away >= 5 * 60000) wantQuick = true;
     if (S.settings.pin && S.setupDone && hiddenAt && away >= S.settings.lockAfter * 1000) showLock();
-    if (!locked) { renderHeader(); if (wantQuick) { wantQuick = false; if (!sheetOpen && !busy) setTimeout(quickPick, 300); } }
+    if (!locked) { renderHeader(); sfAuto(); if (wantQuick) { wantQuick = false; if (!sheetOpen && !busy) setTimeout(quickPick, 300); } }
     swReg?.update().catch(() => {});
   }
 });
@@ -1439,7 +1439,7 @@ function bankAsOf() {
   if (!S.bank.asOf) return '';
   const d = new Date(S.bank.asOf), when = d.toLocaleDateString('en-US', {month:'short', day:'numeric'}) + ', ' + d.toLocaleTimeString('en-US', {hour:'numeric', minute:'2-digit'});
   const sp = spentSinceBank();
-  return `${S.bank.src === 'file' ? 'From your bank file' : 'You typed it'} on ${when}` + (sp ? `. Minus ${fmt(sp)} you've spent here since then.` : '');
+  return `${S.bank.src === 'live' ? 'From your bank through SimpleFIN' : S.bank.src === 'file' ? 'From your bank file' : 'You typed it'} on ${when}` + (sp ? `. Minus ${fmt(sp)} you've spent here since then.` : '');
 }
 function bankTxHTML(list) {
   return `<div class="banktx">${list.map(t => `<div class="btx ${bankState(t)}"><span class="bt">${bankTag(t)}</span><span class="bd">${esc(new Date(t.d + 'T12:00:00').toLocaleDateString('en-US', {month:'short', day:'numeric'}))}</span><span class="bn">${esc(t.desc || (t.amt > 0 ? 'Deposit' : 'Payment'))}</span><b class="${t.amt > 0 ? 'in' : ''}">${t.amt > 0 ? '+' : '-'}${fmt(Math.abs(t.amt))}</b></div>`).join('')}</div>`;
@@ -1453,6 +1453,7 @@ function bankSheet() {
     : `<div class="bankhero">🏦</div><p class="note" style="text-align:center">Tell me what's in your checking account, and I'll stop you from putting more into envelopes than the bank really has. It stays on this phone.</p>`}
     ${S.settings.pin ? '' : `<button class="set light hl" id="bLock"><span class="si">🔒</span>Keep this private with a passcode<span class="sv">Turn on ›</span></button>`}
     ${bankTodo().length ? `<button class="btn gold" id="bSort">📥 Sort ${bankTodo().length} bank ${bankTodo().length === 1 ? 'entry' : 'entries'}</button>` : ''}
+    <button class="set light${sfOn() ? '' : ' hl'}" id="bLive"><span class="si">⚡</span>Live from your bank<span class="sv">${sfOn() ? 'Connected ›' : 'Set up ›'}</span></button>
     <div class="row"><button class="btn" id="bType" style="flex:1">✏️ Type my balance</button><button class="btn ghost" id="bFile" style="flex:1">📄 Bring in a bank file</button></div>
     <input type="file" id="bankFile" class="hidden">
     ${set ? `<button class="set light" id="bCap"><span class="si">🛑</span>Keep envelopes under my bank balance<span class="sv">${S.bank.cap ? 'On' : 'Off'}</span></button>` : ''}
@@ -1462,7 +1463,7 @@ function bankSheet() {
       <li>Pick the dates, then <b>Quicken (.qfx)</b> to bring in your balance and activity, or <b>Comma delimited (.csv)</b> for just the activity.</li>
       <li>Save it to Files, then tap <b>Bring in a bank file</b> here.</li></ol>
       <p>The file shows posted activity, so it's newer than your monthly PDF statement. Charges still pending won't be in it yet. The file is read on this phone and never sent anywhere, and account numbers are left out.</p></details>
-    ${S.bank.tx.length ? `<h3>From your bank file</h3>${bankTxHTML(S.bank.tx.slice(0, 40))}` : ''}
+    ${S.bank.tx.length ? `<h3>Bank activity</h3>${bankTxHTML(S.bank.tx.slice(0, 40))}` : ''}
     ${set || S.bank.tx.length ? `<button class="link red" id="bForget">Forget my bank info</button>` : ''}`);
   $('#bType', sh).addEventListener('click', () => amountPad({title:'Checking balance right now', value:S.bank.bal || 0, hint:'Use the available balance from your Wells Fargo app'}).then(v => {
     if (v == null) return;
@@ -1471,12 +1472,13 @@ function bankSheet() {
   $('#bFile', sh).addEventListener('click', () => $('#bankFile', sh).click());
   $('#bSort', sh)?.addEventListener('click', () => { sfx('tap'); sortSheet(); });
   $('#bLock', sh)?.addEventListener('click', () => { sfx('tap'); pinSheet(); });
+  $('#bLive', sh).addEventListener('click', () => { sfx('tap'); liveSheet(); });
   $('#bankFile', sh).addEventListener('change', ev => { const f = ev.target.files[0]; if (f) importBankFile(f).finally(() => { ev.target.value = ''; }); });
   $('#bCap', sh)?.addEventListener('click', () => { S.bank.cap = !S.bank.cap; save(); sfx('tap'); bankSheet(); toast(S.bank.cap ? 'Envelopes stay under your bank balance 🛑' : 'Bank limit is off'); });
   $('#bForget', sh)?.addEventListener('click', ev => {
     const b = ev.target;
-    if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Yes, forget my bank balance and activity'; sfx('error'); return; }
-    S.bank = blank().bank; save(); renderHeader(); closeSheet(); toast('Bank info forgotten');
+    if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = sfOn() ? 'Yes, forget my bank balance and activity, and disconnect' : 'Yes, forget my bank balance and activity'; sfx('error'); return; }
+    S.bank = blank().bank; sfPut(null); save(); renderHeader(); closeSheet(); toast('Bank info forgotten');
   });
 }
 function readText(file) {
@@ -1531,21 +1533,191 @@ function parseBankFile(text) {
   }).filter(Boolean);
   return tx.length ? {kind:'csv', tx, bal:null, asOf:null} : null;
 }
+function mergeBankTx(list) {
+  const have = new Set(S.bank.tx.map(t => t.k));
+  const fresh = list.filter(t => !have.has(t.k)).map(t => ({...t, desc:maskDigits(t.desc).slice(0, 80), s:'', m:''}));
+  S.bank.tx = fresh.concat(S.bank.tx).sort((a, b) => b.d.localeCompare(a.d)).slice(0, 300);
+  S.bank.importedAt = new Date().toISOString();
+  if (!S.bank.sortFrom) S.bank.sortFrom = dayStr(S.createdAt || Date.now());
+  return fresh.length;
+}
 async function importBankFile(file) {
   let res = null;
   try { if (file.size > 5e6) throw 0; res = parseBankFile(await readText(file)); } catch (e) { res = null; }
   if (!res || (!res.tx.length && res.bal == null)) { sfx('error'); toast("That doesn't look like a bank activity file. Try the .qfx or .csv download.", 4200); return; }
-  const have = new Set(S.bank.tx.map(t => t.k));
-  const fresh = res.tx.filter(t => !have.has(t.k)).map(t => ({...t, desc:maskDigits(t.desc).slice(0, 80)}));
-  S.bank.tx = fresh.concat(S.bank.tx).sort((a, b) => b.d.localeCompare(a.d)).slice(0, 300);
-  S.bank.importedAt = new Date().toISOString();
-  if (!S.bank.sortFrom) S.bank.sortFrom = dayStr(S.createdAt || Date.now());
+  mergeBankTx(res.tx);
   const dates = res.tx.map(t => t.d).sort(), range = dates.length ? ` from ${fmtDay(dates[0])} to ${fmtDay(dates[dates.length - 1])}` : '';
   if (res.bal != null) { Object.assign(S.bank, {bal:res.bal, asOf:res.asOf || new Date().toISOString(), src:'file'}); save(); renderHeader(); sfx('chaching'); if (!calm()) confetti(50); toast(`Got your balance (${fmt(res.bal)}) and ${res.tx.length} bank entries${range} 🏦`, 4200); afterImport(); return; }
   save(); sfx('pop');
   const v = await amountPad({title:"What's your balance right now?", value:S.bank.bal || 0, hint:`Got ${res.tx.length} bank entries${range}. This file type doesn't include the balance.`});
   if (v != null) { Object.assign(S.bank, {bal:v, asOf:new Date().toISOString(), src:'typed'}); save(); renderHeader(); sfx('chaching'); }
   afterImport();
+}
+/* ---------------- live bank through SimpleFIN: the phone talks to SimpleFIN itself, no server in between ----------------
+   The Access URL is a password, so it lives in its own spot on this phone, outside backups, and is never shown. */
+const SF_KEY = 'envelopes-simplefin';
+const SF_DEMO = 'aHR0cHM6Ly9icmlkZ2Uuc2ltcGxlZmluLm9yZy9zaW1wbGVmaW4vY2xhaW0vZGVtbw==';
+const SF_DAY_MAX = 20, SF_AUTO_MS = 4 * 3600e3;
+let sfBusy = false;
+function sfGet() { try { const o = JSON.parse(localStorage.getItem(SF_KEY) || 'null'); return o && typeof o === 'object' ? o : null; } catch (e) { return null; } }
+function sfPut(o) { try { if (o) localStorage.setItem(SF_KEY, JSON.stringify(o)); else localStorage.removeItem(SF_KEY); } catch (e) {} }
+const sfOn = () => !!(sfGet()?.url);
+function sfCallsToday(o) { const t0 = Date.now() - 864e5; return (o?.calls || []).filter(t => t > t0); }
+function sfErr(kind, msg) { const e = new Error(msg || kind); e.kind = kind; return e; }
+/* a setup token is a base64 web address on simplefin.org */
+function sfClaimUrl(token) {
+  let u; try { u = new URL(atob(String(token).trim().replace(/\s+/g, ''))); } catch (e) { throw sfErr('token'); }
+  if (u.protocol !== 'https:' || !/(^|\.)simplefin\.org$/i.test(u.hostname)) throw sfErr('token');
+  return u.href;
+}
+async function sfClaim(token) {
+  const url = sfClaimUrl(token);
+  let r; try { r = await fetch(url, {method:'POST', cache:'no-store', credentials:'omit'}); } catch (e) { throw sfErr('blocked'); }
+  if (r.status === 403) throw sfErr('used');
+  if (!r.ok) throw sfErr('server', 'SimpleFIN answered ' + r.status);
+  const access = (await r.text()).trim();
+  let a; try { a = new URL(access); } catch (e) { throw sfErr('server', 'SimpleFIN sent something unexpected'); }
+  if (a.protocol !== 'https:' || !a.username) throw sfErr('server', 'SimpleFIN sent something unexpected');
+  return access;
+}
+async function sfFetch(access, days) {
+  const a = new URL(access), auth = 'Basic ' + btoa(decodeURIComponent(a.username) + ':' + decodeURIComponent(a.password));
+  const base = a.origin + a.pathname.replace(/\/$/, '');
+  const start = Math.floor((Date.now() - days * 864e5) / 1000);
+  let r; try { r = await fetch(`${base}/accounts?version=2&start-date=${start}`, {headers:{Authorization:auth}, cache:'no-store', credentials:'omit'}); } catch (e) { throw sfErr('blocked'); }
+  if (r.status === 403 || r.status === 401) throw sfErr('denied');
+  if (!r.ok) throw sfErr('server', 'SimpleFIN answered ' + r.status);
+  let j; try { j = await r.json(); } catch (e) { throw sfErr('server', 'SimpleFIN sent something unexpected'); }
+  return j;
+}
+/* turn SimpleFIN accounts into what the app keeps: no account numbers, amounts in cents */
+function sfAccounts(j) {
+  return (Array.isArray(j?.accounts) ? j.accounts : []).map(x => {
+    const conn = (j.connections || []).find(c => c.conn_id === x.conn_id), bank = conn?.name || x.org?.name || '';
+    const avail = x['available-balance'] != null && x['available-balance'] !== '' ? x['available-balance'] : x.balance;
+    return {id:String(x.id), name:maskDigits(String(x.name || 'Account')).slice(0, 40), bank:maskDigits(String(bank)).slice(0, 30),
+      bal:toCents(avail), asOf:x['balance-date'] ? new Date(x['balance-date'] * 1000).toISOString() : new Date().toISOString(),
+      tx:(Array.isArray(x.transactions) ? x.transactions : []).filter(t => !t.pending && +t.posted > 0).map(t => {
+        const amt = toCents(t.amount); const desc = String(t.description || t.payee || '').trim();
+        return amt == null ? null : {k:'sf:' + x.id + ':' + t.id, d:dayStr(+t.posted * 1000), amt, desc};
+      }).filter(Boolean)};
+  }).filter(a => a.bal != null);
+}
+function sfProblems(j) {
+  const list = Array.isArray(j?.errlist) ? j.errlist.map(e => e && e.msg) : Array.isArray(j?.errors) ? j.errors : [];
+  return list.filter(Boolean).map(m => maskDigits(String(m)).slice(0, 160)).slice(0, 3);
+}
+const sfWhy = e => ({
+  token:"That doesn't look like a SimpleFIN setup token. Copy the whole token from SimpleFIN and paste it again.",
+  used:'SimpleFIN says that setup token was already used. Make a new one on SimpleFIN and paste that.',
+  denied:'SimpleFIN turned the connection down. It may have been switched off there. Connect again with a new setup token.',
+  blocked:"Your phone couldn't read SimpleFIN's answer. Either you're offline, or SimpleFIN doesn't let web apps like this one talk to it directly. If you're online, a live connection needs a small go-between server.",
+  limit:"You've refreshed a lot today. SimpleFIN asks apps to stay under about 24 a day, so I'll wait until tomorrow."
+}[e.kind] || ('Something went wrong: ' + (e.message || 'unknown')));
+/* apply one account to the bank card and the sort pile */
+function sfApply(acct) {
+  const n = mergeBankTx(acct.tx);
+  Object.assign(S.bank, {bal:acct.bal, asOf:acct.asOf, src:'live'});
+  save(); renderHeader();
+  return n;
+}
+async function sfRefresh(quiet) {
+  const o = sfGet(); if (!o?.url || sfBusy) return null;
+  const calls = sfCallsToday(o);
+  if (calls.length >= SF_DAY_MAX) { if (!quiet) toast(sfWhy({kind:'limit'}), 4200); return null; }
+  sfBusy = true; o.calls = calls.concat(Date.now()); o.tried = Date.now(); sfPut(o);
+  try {
+    const j = await sfFetch(o.url, o.last ? 30 : 60), accts = sfAccounts(j), probs = sfProblems(j);
+    const acct = accts.find(a => a.id === o.acct) || accts[0];
+    o.accts = accts.map(a => ({id:a.id, name:a.name, bank:a.bank, bal:a.bal})); o.probs = probs; o.err = '';
+    if (!acct) { o.err = probs[0] || 'SimpleFIN has no accounts for you yet.'; sfPut(o); if (!quiet) toast(o.err, 4200); return null; }
+    o.acct = acct.id; o.last = Date.now(); sfPut(o);
+    const n = sfApply(acct);
+    if (!quiet) { sfx('chaching'); toast(`Bank updated: ${fmt(bankNow())}${n ? ` · ${n} new` : ''} 🏦`, 3200); }
+    else if (n && bankTodo().length) toast(`📥 ${bankTodo().length} bank ${bankTodo().length === 1 ? 'entry' : 'entries'} to sort`, 3000);
+    return {acct, n};
+  } catch (e) {
+    o.err = sfWhy(e); sfPut(o); if (!quiet) { sfx('error'); toast(o.err, 5200); }
+    return null;
+  } finally { sfBusy = false; }
+}
+function sfAuto() {
+  const o = sfGet();
+  if (!o?.url || locked || !S.setupDone || !navigator.onLine) return;
+  if (Date.now() - (o.tried || 0) < SF_AUTO_MS) return;
+  sfRefresh(true);
+}
+function liveSheet(result) {
+  if (busy) return;
+  const o = sfGet(), on = !!o?.url;
+  const when = t => new Date(t).toLocaleDateString('en-US', {month:'short', day:'numeric'}) + ', ' + new Date(t).toLocaleTimeString('en-US', {hour:'numeric', minute:'2-digit'});
+  const sh = openSheet(`<h2>⚡ Live from your bank</h2>
+    ${on ? `
+      <div class="livebox ok"><div class="lv-ico">🏦</div><div><b>Connected through SimpleFIN</b><span>${o.last ? `Last update ${esc(when(o.last))}` : 'Not updated yet'}. I check again when you open the app, every few hours.</span></div></div>
+      ${o.err ? `<div class="livebox bad"><div class="lv-ico">⚠️</div><div><span>${esc(o.err)}</span></div></div>` : ''}
+      ${(o.probs || []).map(m => `<div class="livebox warn"><div class="lv-ico">ℹ️</div><div><span>SimpleFIN says: ${esc(m)}</span></div></div>`).join('')}
+      ${(o.accts || []).length > 1 ? `<h3>Which account feeds your envelopes?</h3><div class="acctpick">${o.accts.map(a => `<button class="acct ${a.id === o.acct ? 'on' : ''}" data-acct="${esc(a.id)}"><b>${esc(a.name)}</b><span>${esc(a.bank)}</span><i>${fmt(a.bal)}</i></button>`).join('')}</div>` : ''}
+      <button class="btn gold" id="lvNow">🔄 Update now</button>
+      <p class="note">SimpleFIN usually gets new numbers from your bank about once a day, so a charge from this morning may show up tomorrow. Pending charges wait until they post.</p>
+      <button class="link red" id="lvOff">Disconnect</button>`
+    : `
+      <p class="note">SimpleFIN is a small paid service that reads your Wells Fargo balance and charges for you. This app asks SimpleFIN for them straight from your phone. No other server sees them, and your Wells Fargo login stays with SimpleFIN, not here.</p>
+      ${result ? result : ''}
+      <button class="btn" id="lvDemo">🧪 Try the free demo</button>
+      <p class="note sm">The demo uses SimpleFIN's pretend bank. It shows you whether your phone can connect before you pay. Nothing from it is saved.</p>
+      <h3>Connect for real</h3>
+      <ol class="steps"><li>On <b>bridge.simplefin.org</b>, sign up and link Wells Fargo.</li><li>Make a new app connection there and copy the <b>setup token</b>.</li><li>Paste it here.</li></ol>
+      <textarea id="lvTok" class="tokbox" rows="3" placeholder="Paste your setup token" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+      <button class="btn gold" id="lvGo">🔗 Connect</button>
+      <p class="note sm">The token turns into a private key that stays on this phone. It's left out of backups, and you can disconnect any time.</p>`}`);
+  $('#lvNow', sh)?.addEventListener('click', async ev => {
+    const b = ev.currentTarget; b.disabled = true; b.textContent = 'Updating…';
+    await sfRefresh(false); liveSheet();
+  });
+  sh.querySelectorAll('[data-acct]').forEach(b => b.addEventListener('click', () => {
+    const p = sfGet(); p.acct = b.dataset.acct; p.tried = 0; sfPut(p); sfx('tap');
+    S.bank.tx = S.bank.tx.filter(t => !String(t.k).startsWith('sf:') || bankLinked(t.k) || t.s); save();
+    sfRefresh(false).then(() => liveSheet());
+  }));
+  $('#lvOff', sh)?.addEventListener('click', ev => {
+    const b = ev.target;
+    if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Yes, disconnect. (Also remove this app on SimpleFIN.)'; sfx('error'); return; }
+    sfPut(null); if (S.bank.src === 'live') S.bank.src = 'typed'; save(); renderHeader(); sfx('pop'); toast('Disconnected from SimpleFIN'); bankSheet();
+  });
+  $('#lvDemo', sh)?.addEventListener('click', async ev => {
+    const b = ev.currentTarget; b.disabled = true; b.textContent = 'Trying the demo…';
+    let html;
+    try {
+      const j = await sfFetch(await sfClaim(SF_DEMO), 30), accts = sfAccounts(j);
+      const n = accts.reduce((a, x) => a + x.tx.length, 0);
+      html = `<div class="livebox ok pop"><div class="lv-ico">🎉</div><div><b>It works on your phone!</b><span>The demo bank sent ${accts.length} ${accts.length === 1 ? 'account' : 'accounts'} and ${n} charges${accts[0] ? `, like ${esc(accts[0].name)} with ${fmt(accts[0].bal)}` : ''}. A real connection would work the same way.</span></div></div>`;
+      sfx('chaching'); if (!calm()) confetti(40);
+    } catch (e) {
+      html = `<div class="livebox bad pop"><div class="lv-ico">🚧</div><div><b>The demo didn't connect</b><span>${esc(sfWhy(e))}</span></div></div>`; sfx('error');
+    }
+    liveSheet(html);
+  });
+  $('#lvGo', sh)?.addEventListener('click', async ev => {
+    const b = ev.currentTarget, tok = $('#lvTok', sh).value.trim();
+    if (!tok) { sfx('error'); toast('Paste your setup token first'); return; }
+    b.disabled = true; b.textContent = 'Connecting…';
+    try {
+      const url = await sfClaim(tok);
+      sfPut({url, acct:null, calls:[], last:0, tried:0});
+      const j = await sfFetch(url, 60), accts = sfAccounts(j), p = sfGet();
+      p.calls = [Date.now()]; p.tried = Date.now(); p.probs = sfProblems(j);
+      const acct = accts.find(a => /check/i.test(a.name)) || accts[0];
+      p.accts = accts.map(a => ({id:a.id, name:a.name, bank:a.bank, bal:a.bal}));
+      if (acct) { p.acct = acct.id; p.last = Date.now(); sfPut(p); sfApply(acct); sfx('chaching'); if (!calm()) confetti(60); toast(`Connected! Bank: ${fmt(bankNow())} 🏦`, 3600); }
+      else { p.err = p.probs[0] || 'SimpleFIN has no accounts for you yet. Link Wells Fargo on SimpleFIN, then tap Update now.'; sfPut(p); }
+      if (acct && bankTodo().length) { closeSheet().then(afterImport); return; }
+      liveSheet();
+    } catch (e) {
+      sfx('error'); b.disabled = false; b.textContent = '🔗 Connect';
+      if (!sfGet()?.last) sfPut(null);
+      liveSheet(`<div class="livebox bad pop"><div class="lv-ico">🚧</div><div><b>Couldn't connect</b><span>${esc(sfWhy(e))}</span></div></div>`);
+    }
+  });
 }
 /* ---------------- charges to sort: each bank entry goes into the envelope it came from ---------------- */
 const dayStr = ts => { const d = new Date(ts); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
@@ -1653,7 +1825,7 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
   wantQuick = S.settings.startQuick || qs.has('quick');
   renderAll(true);
   if (S.settings.pin) showLock();
-  else if (wantQuick) { wantQuick = false; setTimeout(quickPick, 650); }
+  else { setTimeout(sfAuto, 1500); if (wantQuick) { wantQuick = false; setTimeout(quickPick, 650); } }
 })();
 
 // tiny hook for tests
