@@ -469,3 +469,20 @@ body.calm .guide{animation:none}
 .planhead b{display:block;font-size:20px}.planhead span{font-size:12px;color:#6b7a72}
 .planhead .neg b{color:#d43c2e}
 #eKind{margin:4px 0 10px}
+/* 1.7 bill setup */
+.common{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:8px 0 14px}
+.cb{position:relative;display:flex;flex-direction:column;align-items:center;gap:2px;padding:12px 4px 10px;border-radius:16px;border:2px solid rgba(0,0,0,.08);background:#fff;color:var(--ink);font:inherit}
+.cb span{font-size:26px;line-height:1.1}.cb b{font-size:12px;text-align:center;line-height:1.2}
+.cb.done{border-color:var(--green);background:#eef8f1}
+.cb i{position:absolute;top:4px;right:6px;font-style:normal;color:var(--green);font-weight:900}
+.cb.other{border-style:dashed}
+.cb:active{transform:scale(.95)}
+.bp-c{background:#fff;padding:0}
+.bp-n{width:100%;box-sizing:border-box;border:0;border-bottom:2px dashed #d9e0db;background:transparent;font:800 15px var(--ui);color:var(--ink);padding:2px 0;outline:none}
+.bp-n:focus{border-bottom-color:var(--gold2)}
+.bp-raw{font-size:10px!important;opacity:.6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bp-x{flex:0 0 auto;border:0;background:#f3f0ea;color:#6b7a72;font-size:11px;font-weight:800;border-radius:10px;padding:8px 8px}
+.daygrid{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;margin:12px 0}
+.daygrid button{aspect-ratio:1;border-radius:12px;border:0;background:#fff;color:var(--ink);font:800 16px var(--ui);box-shadow:0 2px 0 rgba(0,0,0,.08)}
+.daygrid button.on{background:var(--gold);color:#3b2a00}
+.daygrid button:active{transform:scale(.92)}

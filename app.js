@@ -2,7 +2,7 @@
    Nothing here talks to a server. All numbers are saved in this browser's own storage. */
 (() => {
 'use strict';
-const VERSION = '1.6.0';
+const VERSION = '1.7.0';
 const STORE_KEY = 'envelopes-state';
 const DB_NAME = 'envelopes-app';
 
@@ -38,7 +38,7 @@ const SOURCES = ['Paycheck','Side job','Tips','Gift','Other'];
 
 /* ---------------- state ---------------- */
 function blank() {
-  return {v:1, setupDone:false, name:'', period:'biweekly', usualPay:0, cash:0, envelopes:[], tx:[], lastPayday:null, nextPayday:null, freshAt:null,
+  return {v:1, setupDone:false, name:'', period:'biweekly', usualPay:0, cash:0, envelopes:[], tx:[], lastPayday:null, nextPayday:null, freshAt:null, billIgnore:[], billNames:{},
     bank:{bal:null, asOf:null, src:'', cap:true, tx:[], importedAt:null, sortFrom:null},
     settings:{sound:true, motion:'full', pin:null, lockAfter:60, hideTip:false, hidePinTip:false, hideGuide:false, favAmt:2000, startQuick:false}, createdAt:Date.now(), updatedAt:0};
 }
@@ -52,6 +52,8 @@ function normalize(o) {
     plan:Math.round(+e.plan || 0), bal:Math.round(+e.bal || 0), createdAt:e.createdAt || Date.now(), updatedAt:e.updatedAt || Date.now(),
     ...(e.bill && +e.bill.amt > 0 ? {bill:{amt:Math.round(+e.bill.amt), due:clamp(Math.round(+e.bill.due) || 1, 1, 31)}} : {})}));
   s.nextPayday = /^\d{4}-\d{2}-\d{2}$/.test(s.nextPayday || '') ? s.nextPayday : null;
+  s.billIgnore = (Array.isArray(s.billIgnore) ? s.billIgnore : []).map(String).slice(-200);
+  s.billNames = s.billNames && typeof s.billNames === 'object' && !Array.isArray(s.billNames) ? Object.fromEntries(Object.entries(s.billNames).slice(-200).map(([k, v]) => [String(k), String(v).slice(0, 40)])) : {};
   s.tx = (Array.isArray(s.tx) ? s.tx : []).filter(t => t && t.id && t.kind);
   s.cash = Math.round(+s.cash || 0);
   const bk = Object.assign(blank().bank, o.bank && typeof o.bank === 'object' ? o.bank : {});
@@ -1619,7 +1621,7 @@ function guideHTML() {
   if (!S.setupDone || S.settings.hideGuide) return '';
   const bills = S.envelopes.some(e => e.bill), steps = [
     {k:'fresh', done:!!S.freshAt, t:'Fresh start', s:bankSet() ? `Empty the envelopes and put your ${fmt(bankNow())} bank balance in loose cash` : 'Empty the envelopes and start from your bank balance'},
-    {k:'bills', done:bills, t:'Add your bills', s:'Rent, phone, subscriptions: each gets an envelope with a due day'},
+    {k:'bills', done:bills, t:'Add your bills', s:'Tap rent, phone, insurance and the rest, type the amount, pick the due day'},
     {k:'payday', done:!!S.nextPayday, t:'Set your next payday', s:'So bills can split across paychecks'},
     {k:'plan', done:false, t:'Cover what\'s due before payday', s:'Move loose cash into the bills that can\'t wait'}];
   if (S.freshAt && bills && S.nextPayday && S.lastPayday && S.lastPayday > S.freshAt) return '';
@@ -1653,52 +1655,138 @@ function freshSheet() {
     toast(`Fresh start! ${fmt(amt)} is in loose cash 🌱`, 3400);
   });
 }
-/* repeat charges in the bank activity: same merchant at least twice, or marked recurring by the bank */
-const BILL_EMO = [[/rent|apartment|property|landlord|leasing/, '🏠'], [/openai|chatgpt|claude|anthropic/, '🤖'], [/netflix|hulu|disney|hbo|max|paramount|peacock|youtube|spotify|apple|music|prime video/, '🎬'],
-  [/verizon|t mobile|tmobile|at t|cricket|mint|phone|wireless/, '📱'], [/aps|srp|electric|power|energy|gas co|southwest gas|water|utility/, '💡'], [/cox|internet|xfinity|comcast|spectrum|starlink/, '🌐'],
-  [/insurance|geico|progressive|state farm|allstate/, '🚗'], [/gym|fitness|planet|la fitness/, '🏋️'], [/amazon|prime/, '📦'], [/google|icloud|dropbox|microsoft|adobe/, '☁️']];
+/* ---------------- bill finder: tidy bank names, keep only real repeat bills ---------------- */
 const US_ST = new Set('al ak az ar ca co ct de fl ga hi id il in ia ks ky la me md ma mi mn ms mo mt ne nv nh nj nm ny nc nd oh ok or pa ri sc sd tn tx ut vt va wa wv wi wy dc'.split(' '));
-function cleanMerchant(desc) {
-  let x = String(desc || '').toLowerCase().replace(/••••/g, ' ')
-    .replace(/(purchase|recurring payment|recurring)( authorized)?( on)? \S*/g, ' ').replace(/\bcard\b|\bpos\b|\bach\b|\bdebit\b|\bpmt\b|\bpayment\b|\bonline\b|\bweb\b/g, ' ')
-    .replace(/https?\S*|www\.\S*|\.com\S*/g, ' ').replace(/[^a-z ]+/g, ' ').replace(/\s+/g, ' ').trim();
-  return x.split(' ').filter((w, i) => w.length > 1 && !(i && US_ST.has(w))).slice(0, 3).join(' ');
+/* well-known names, matched on the tidied text */
+const KNOWN = [[/openai|chatgpt/, 'ChatGPT', '🤖'], [/anthropic|claude ai/, 'Claude', '🤖'], [/netflix/, 'Netflix', '🎬'], [/hulu/, 'Hulu', '🎬'], [/disney ?plus|disneyplus/, 'Disney+', '🎬'],
+  [/\bhbo\b|\bmax\.com|hbomax/, 'Max', '🎬'], [/paramount/, 'Paramount+', '🎬'], [/peacock/, 'Peacock', '🎬'], [/youtube/, 'YouTube', '🎬'], [/spotify/, 'Spotify', '🎵'],
+  [/\bapple\b|itunes/, 'Apple', '🍎'], [/google ?(one|storage|play|youtube)?/, 'Google', '☁️'], [/amazon prime|prime video|amzn prime/, 'Amazon Prime', '📦'], [/audible/, 'Audible', '🎧'],
+  [/xbox|microsoft/, 'Xbox / Microsoft', '🎮'], [/playstation|sony/, 'PlayStation', '🎮'], [/nintendo/, 'Nintendo', '🎮'], [/adobe/, 'Adobe', '☁️'], [/icloud/, 'iCloud', '☁️'],
+  [/verizon/, 'Verizon', '📱'], [/t ?mobile/, 'T-Mobile', '📱'], [/\bat ?&? ?t\b|att bill/, 'AT&T', '📱'], [/cricket/, 'Cricket', '📱'], [/mint mobile/, 'Mint Mobile', '📱'], [/visible/, 'Visible', '📱'], [/metro ?pcs|metro by/, 'Metro', '📱'],
+  [/\baps\b|arizona public/, 'APS electric', '💡'], [/\bsrp\b|salt river/, 'SRP electric', '💡'], [/southwest gas|swgas/, 'Southwest Gas', '🔥'], [/city of .*water|water/, 'Water', '🚰'],
+  [/\bcox\b/, 'Cox internet', '🌐'], [/xfinity|comcast/, 'Xfinity', '🌐'], [/spectrum|charter/, 'Spectrum', '🌐'], [/starlink/, 'Starlink', '🌐'], [/centurylink|lumen|quantum fiber/, 'CenturyLink', '🌐'],
+  [/geico/, 'GEICO', '🚗'], [/progressive/, 'Progressive', '🚗'], [/state farm/, 'State Farm', '🚗'], [/allstate/, 'Allstate', '🚗'], [/farmers ins/, 'Farmers', '🚗'], [/root ins/, 'Root', '🚗'],
+  [/planet fitness/, 'Planet Fitness', '🏋️'], [/la fitness/, 'LA Fitness', '🏋️'], [/\bgym\b|fitness/, 'Gym', '🏋️'], [/ally|santander|westlake|carmax auto|exeter|capital one auto|gm financial|toyota financial|honda financial/, 'Car payment', '🚙'],
+  [/rent|apartment|property mgmt|properties|leasing|landlord/, 'Rent', '🏠'], [/storage/, 'Storage', '📦'], [/patreon/, 'Patreon', '🎨'], [/roblox/, 'Roblox', '🎮'], [/minecraft|mojang/, 'Minecraft', '🎮']];
+/* everyday spending that repeats but isn't a bill */
+const NOT_BILL = /\b(shell|chevron|circle k|quiktrip|qt \d|exxon|mobil|arco|valero|7 ?eleven|maverik|speedway|76|bp|sinclair|conoco|safeway|fry ?s food|frys|walmart|wal mart|target|costco|sam s club|kroger|albertsons|sprouts|whole foods|trader joe|aldi|bashas|food city|walgreens|cvs|dollar|mcdonald|taco bell|wendy|burger|starbucks|dutch bros|chick fil|sonic drive|in n out|jack in the box|subway|chipotle|panda|pizza|doordash|uber|lyft|grubhub|instacart|atm|cash|transfer|zelle|venmo|cash app|withdrawal|deposit|fee|interest|amazon mktp|amazon com|amzn mktp)\b/;
+const titleCase = x => x.replace(/\b([a-z])([a-z]*)/g, (m, f, r) => f.toUpperCase() + r);
+/* turn "PURCHASE AUTHORIZED ON 12/13 OPENAI *CHATGPT SUBSCR HTTPSOPENAI.C CA S•••• CARD ••••" into "ChatGPT" */
+function tidyDesc(desc) {
+  let x = ' ' + String(desc || '').toLowerCase() + ' ';
+  x = x.replace(/••••/g, ' ').replace(/\b(recurring payment|purchase|pos purchase|check ?crd purchase|bill pay(ment)?|online pmt|online payment|ach debit|debit card purchase|purchase intl|recurring)( authorized)?( on)?( \d{1,2}\/\d{1,2}(\/\d{2,4})?)?/g, ' ')
+    .replace(/\b\d{1,2}\/\d{1,2}(\/\d{2,4})?\b/g, ' ').replace(/\bcard\b.*$/, ' ').replace(/\bs\d*\s*$/, ' ').replace(/\b(ref|conf|id|ppd|web|ccd|trn|ach|pmt|payment|payments|bill|autopay|auto pay|debit|online|epay|recur)\b/g, ' ')
+    .replace(/https?\S*|www\.|\.com|\.net|\.org|\.c\b/g, ' ').replace(/\b(paypal|[a-z]{2,4})\s*\*/g, ' ').replace(/[*#]/g, ' ').replace(/[^a-z& ]+/g, ' ').replace(/\s+/g, ' ').trim();
+  let w = x.split(' ').filter(Boolean);
+  const st = w.findIndex((t, i) => i > 0 && US_ST.has(t));
+  if (st > 0) w = w.slice(0, st > 2 ? st - 1 : st);
+  w = w.filter((t, i) => t.length > 1 || t === '&').filter((t, i, arr) => arr.indexOf(t) === i);
+  const key = w.slice(0, 2).join(' ');
+  const known = KNOWN.find(([re]) => re.test(x));
+  return {key:known ? known[1].toLowerCase() : key, name:known ? known[1] : titleCase(w.slice(0, 3).join(' ')), emoji:known ? known[2] : '🧾', known:!!known, text:x};
 }
+const median = a => { const b = [...a].sort((x, y) => x - y); return b.length ? b[Math.floor(b.length / 2)] : 0; };
+/* group by merchant, then by amount (within 15% or $3), then keep the ones that come back on a schedule */
 function findRepeats() {
+  const ignore = new Set(S.billIgnore || []), names = S.billNames || {};
+  const have = new Set(S.envelopes.filter(e => e.bill).map(e => e.name.toLowerCase()));
   const groups = {};
-  S.bank.tx.filter(t => t.amt < 0).forEach(t => { const k = cleanMerchant(t.desc); if (!k) return; (groups[k] = groups[k] || []).push(t); });
-  const have = S.envelopes.filter(e => e.bill).map(e => e.name.toLowerCase());
-  return Object.entries(groups).map(([k, list]) => {
-    list.sort((a, b) => b.d.localeCompare(a.d));
-    const spread = daysBetween(list[list.length - 1].d, list[0].d), rec = list.some(t => /recurring/i.test(t.desc));
-    if (!(rec || (list.length >= 2 && spread >= 20))) return null;
-    const name = k.split(' ').slice(0, 2).map(w => w[0].toUpperCase() + w.slice(1)).join(' ');
-    if (have.some(h => h.includes(k.split(' ')[0]))) return null;
-    return {k, name, amt:-list[0].amt, due:+list[0].d.slice(8, 10), last:list[0].d, n:list.length, emoji:(BILL_EMO.find(([re]) => re.test(k)) || [0, '🧾'])[1]};
-  }).filter(Boolean).sort((a, b) => b.amt - a.amt).slice(0, 15);
+  S.bank.tx.filter(t => t.amt < 0).forEach(t => { const m = tidyDesc(t.desc); if (!m.key || NOT_BILL.test(m.text) && !m.known) return; (groups[m.key] = groups[m.key] || {m, list:[]}).list.push(t); });
+  const out = [];
+  Object.values(groups).forEach(({m, list}) => {
+    const clusters = [];
+    list.sort((a, b) => a.d.localeCompare(b.d)).forEach(t => {
+      const amt = -t.amt, c = clusters.find(c => Math.abs(c.ref - amt) <= Math.max(300, c.ref * .15));
+      if (c) c.list.push(t); else clusters.push({ref:amt, list:[t]});
+    });
+    /* how often a group of charges comes back, or null when it doesn't look like a bill */
+    const every = list => {
+      const uniq = [...new Set(list.map(t => t.d))], g = median(uniq.slice(1).map((d, i) => daysBetween(uniq[i], d)));
+      const rec = list.some(t => /recurring/i.test(t.desc));
+      return g >= 25 && g <= 35 ? 'month' : g >= 12 && g <= 17 && uniq.length >= 3 ? '2 weeks' : g >= 6 && g <= 8 && uniq.length >= 4 ? 'week' : (rec && uniq.length === 1) ? 'month' : null;
+    };
+    const good = clusters.filter(c => (c.every = every(c.list)));
+    /* bills like electric change every month: pool the leftovers and see if they line up */
+    const rest = clusters.filter(c => !c.every).flatMap(c => c.list).sort((a, b) => a.d.localeCompare(b.d));
+    if (rest.length > 1 && every(rest)) good.push({ref:median(rest.map(t => -t.amt)), list:rest, every:every(rest), pooled:true});
+    good.sort((a, b) => b.list.length - a.list.length || b.ref - a.ref).forEach((c, ci) => {
+      const last = c.list[c.list.length - 1], amts = c.list.map(t => -t.amt);
+      const key = m.key + (good.length > 1 && ci ? ':' + Math.round(c.ref / 100) : '');
+      if (ignore.has(key)) return;
+      const name = names[key] || m.name + (ci ? ' ' + fmt(Math.round(c.ref)) : '');
+      if (have.has(name.toLowerCase())) return;
+      out.push({key, name, emoji:m.emoji, amt:Math.max(...amts.slice(-3)), due:+last.d.slice(8, 10), last:last.d, n:new Set(c.list.map(t => t.d)).size, every:c.every, raw:String(last.desc || '').replace(/\d{4,}/g, '').replace(/\s+/g, ' ').trim().slice(0, 60), varies:Math.max(...amts) - Math.min(...amts) > 100});
+    });
+  });
+  return out.sort((a, b) => b.amt - a.amt).slice(0, 20);
 }
-async function findBillsSheet() {
+const COMMON = [['Rent', '🏠'], ['Phone', '📱'], ['Car insurance', '🚗'], ['Car payment', '🚙'], ['Electric', '💡'], ['Water', '🚰'], ['Gas (home)', '🔥'], ['Internet', '🌐'],
+  ['Streaming', '🎬'], ['Subscriptions', '🔁'], ['Gym', '🏋️'], ['Child care', '🧸'], ['Loan or card', '💳'], ['Storage', '📦']];
+/* one-tap day of the month */
+function dayPicker(title, cur = 1) {
+  return new Promise(res => {
+    let done = false;
+    const sh = openSheet(`<h2>${esc(title)}</h2><div class="sub">Which day of the month is it due?</div>
+      <div class="daygrid">${Array.from({length:31}, (_, i) => `<button type="button" data-d="${i + 1}" class="${i + 1 === cur ? 'on' : ''}">${i + 1}</button>`).join('')}</div>
+      <p class="note sm">If it's the 29th to 31st, short months use their last day.</p>`, {onClose:() => { if (!done) res(null); }});
+    $('.daygrid', sh).addEventListener('click', ev => { const b = ev.target.closest('[data-d]'); if (!b) return; done = true; sfx('tap'); res(+b.dataset.d); });
+  });
+}
+function makeBill(name, emoji, amt, due) {
+  const old = S.envelopes.find(e => e.name.toLowerCase() === name.toLowerCase());
+  if (old) { old.bill = {amt, due}; old.plan = 0; old.updatedAt = Date.now(); if (!old.emoji || old.emoji === '✉️') old.emoji = emoji; save(); return old; }
+  const e = {id:uid(), name:name.slice(0, 40), emoji, color:COLORS[S.envelopes.length % COLORS.length], plan:0, bal:0, bill:{amt, due}, createdAt:Date.now(), updatedAt:Date.now()};
+  S.envelopes.unshift(e); save(); return e;
+}
+async function quickBill(name, emoji) {
+  const old = S.envelopes.find(e => e.name.toLowerCase() === name.toLowerCase());
+  const amt = await amountPad({title:`${emoji} ${name}`, value:old?.bill?.amt || 0, hint:'How much is it each month?'});
+  if (!amt) { findBillsSheet({noFetch:true}); return; }
+  const due = await dayPicker(`${emoji} ${name} · ${fmt(amt)}`, old?.bill?.due || 1);
+  if (!due) { findBillsSheet({noFetch:true}); return; }
+  makeBill(name, emoji, amt, due); renderAll(); sfx('chaching');
+  toast(`${name}: ${fmt(amt)} due the ${ordinal(due)} 🧾`, 2600);
+  findBillsSheet({noFetch:true});
+}
+async function findBillsSheet({noFetch = false} = {}) {
   if (busy) return;
   const o = sfGet();
-  if (o?.url && (!o.deep || Date.now() - o.deep > 7 * 864e5) && sfCallsToday(o).length < SF_DAY_MAX) {
+  if (!noFetch && o?.url && (!o.deep || Date.now() - o.deep > 7 * 864e5) && sfCallsToday(o).length < SF_DAY_MAX) {
     openSheet(`<h2>🔎 Looking for bills…</h2><p class="note" style="text-align:center">Reading the last 90 days of your bank activity.</p>`);
     await sfRefresh(true, 90);
   }
   const found = findRepeats(), pick = new Set();
-  const sh = openSheet(`<h2>🔎 Bills I spotted</h2>
-    ${found.length ? `<p class="note">These charges repeat in your bank activity. Tick the ones that should get their own bill envelope. You can change the amount or due day after.</p>
-      <div class="billpick">${found.map((f, i) => `<button type="button" class="bp" data-i="${i}"><span class="bp-c"></span><span class="bp-e">${f.emoji}</span><span class="bp-t"><b>${esc(f.name)}</b><small>${fmt(f.amt)} · last on ${esc(fmtDay(f.last))}${f.n > 1 ? ` · ${f.n} times` : ''}</small></span></button>`).join('')}</div>
+  const billNames = new Set(S.envelopes.filter(e => e.bill).map(e => e.name.toLowerCase()));
+  const sh = openSheet(`<h2>🧾 Your bills</h2>
+    <p class="note">Tap a bill, type what it costs, pick the day it's due. That's it.</p>
+    <div class="common">${COMMON.map(([n, em]) => `<button type="button" class="cb${billNames.has(n.toLowerCase()) ? ' done' : ''}" data-n="${esc(n)}" data-e="${em}"><span>${em}</span><b>${esc(n)}</b>${billNames.has(n.toLowerCase()) ? '<i>✓</i>' : ''}</button>`).join('')}
+      <button type="button" class="cb other" data-n="" data-e="🧾"><span>＋</span><b>Something else</b></button></div>
+    ${found.length ? `<h3>Spotted in your bank</h3><p class="note sm">These came back on a schedule. Tick the real bills, fix a name by tapping it, or hide what isn't a bill.</p>
+      <div class="billpick">${found.map((f, i) => `<div class="bp" data-i="${i}"><button type="button" class="bp-c" aria-label="Pick"></button><span class="bp-e">${f.emoji}</span>
+        <span class="bp-t"><input class="bp-n" value="${esc(f.name)}" maxlength="40" aria-label="Name"><small>${fmt(f.amt)}${f.varies ? ' (varies)' : ''} · every ${f.every} · last ${esc(fmtDay(f.last))}</small><small class="bp-raw">${esc(f.raw)}</small></span>
+        <button type="button" class="bp-x" aria-label="Not a bill">Not a bill</button></div>`).join('')}</div>
       <button class="btn gold" id="bpGo" disabled>Make bill envelopes</button>`
-    : `<p class="note" style="text-align:center">${S.bank.tx.length ? 'No repeating charges yet. Monthly bills show up once your bank activity covers two months.' : 'Bring in your bank activity first (Bank, then Live from your bank or a bank file), or add bills by hand.'}</p>`}
-    ${S.envelopes.some(e => !e.bill) ? `<h3>Or make one of your envelopes a bill</h3><div class="chips" id="bpMine">${S.envelopes.filter(e => !e.bill).map(e => `<button type="button" class="chip" data-id="${e.id}">${e.emoji} ${esc(e.name)}</button>`).join('')}</div>` : ''}
-    <button class="btn ghost" id="bpHand">＋ Add a new bill</button>
-    <p class="note sm">Rent paid by check or Zelle may not look like a repeat yet, so tap your Rent envelope above and set its amount and due day.</p>`);
-  sh.querySelectorAll('.bp').forEach(b => b.addEventListener('click', () => { const i = +b.dataset.i; pick.has(i) ? pick.delete(i) : pick.add(i); b.classList.toggle('on', pick.has(i)); sfx('tap'); $('#bpGo', sh).disabled = !pick.size; $('#bpGo', sh).textContent = pick.size ? `Make ${pick.size} bill ${pick.size === 1 ? 'envelope' : 'envelopes'}` : 'Make bill envelopes'; }));
-  $('#bpHand', sh).addEventListener('click', () => editBill());
+    : S.bank.tx.length ? `<p class="note sm" style="text-align:center">Nothing in your bank activity repeats like a bill yet, so add them with the buttons above.</p>` : ''}
+    ${S.envelopes.some(e => !e.bill) ? `<h3>Or make one of your envelopes a bill</h3><div class="chips" id="bpMine">${S.envelopes.filter(e => !e.bill).map(e => `<button type="button" class="chip" data-id="${e.id}">${e.emoji} ${esc(e.name)}</button>`).join('')}</div>` : ''}`);
+  const upd = () => { const g = $('#bpGo', sh); if (!g) return; g.disabled = !pick.size; g.textContent = pick.size ? `Make ${pick.size} bill ${pick.size === 1 ? 'envelope' : 'envelopes'}` : 'Make bill envelopes'; };
+  $('.common', sh).addEventListener('click', async ev => {
+    const b = ev.target.closest('.cb'); if (!b) return; sfx('tap');
+    if (b.classList.contains('other')) { editBill(); return; }
+    await closeSheet(); quickBill(b.dataset.n, b.dataset.e);
+  });
+  sh.querySelectorAll('.bp').forEach(row => {
+    const i = +row.dataset.i;
+    $('.bp-c', row).addEventListener('click', () => { pick.has(i) ? pick.delete(i) : pick.add(i); row.classList.toggle('on', pick.has(i)); sfx('tap'); upd(); });
+    $('.bp-n', row).addEventListener('change', ev => { const v = ev.target.value.trim(); if (!v) return; S.billNames = {...(S.billNames || {}), [found[i].key]:v.slice(0, 40)}; found[i].name = v.slice(0, 40); save(); });
+    $('.bp-x', row).addEventListener('click', () => {
+      S.billIgnore = [...new Set([...(S.billIgnore || []), found[i].key])].slice(-200); save(); pick.delete(i); upd(); sfx('pop');
+      if (calm()) row.remove(); else row.animate([{opacity:1, transform:'none'}, {opacity:0, transform:'translateX(40px)'}], {duration:220, fill:'both'}).finished.then(() => row.remove());
+      toast(`Hid ${found[i].name}. It won't come back.`);
+    });
+  });
   $('#bpMine', sh)?.addEventListener('click', ev => { const b = ev.target.closest('[data-id]'); if (b) editBill(b.dataset.id); });
   $('#bpGo', sh)?.addEventListener('click', () => {
-    const made = [...pick].map(i => found[i]).map((f, j) => ({id:uid(), name:f.name.slice(0, 40), emoji:f.emoji, color:COLORS[(S.envelopes.length + j) % COLORS.length], plan:0, bal:0, bill:{amt:f.amt, due:clamp(f.due, 1, 31)}, createdAt:Date.now(), updatedAt:Date.now()}));
-    S.envelopes = made.concat(S.envelopes); save();
+    const made = [...pick].map(i => found[i]).map(f => makeBill(($$('.bp', sh).find(r => +r.dataset.i === found.indexOf(f))?.querySelector('.bp-n').value.trim() || f.name), f.emoji, f.amt, clamp(f.due, 1, 31)));
     closeSheet().then(() => { renderAll(true); sfx('chaching'); if (!calm()) confetti(40); toast(`${made.length} bill ${made.length === 1 ? 'envelope' : 'envelopes'} ready 🧾`); });
   });
 }
@@ -2013,5 +2101,5 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 })();
 
 // tiny hook for tests
-window.__envelopes = {get S() { return S; }, doPayday, doSpend, doMove, doIncome, undoTx, fillToPlan, normalize, VERSION};
+window.__envelopes = {get S() { return S; }, doPayday, doSpend, doMove, doIncome, undoTx, fillToPlan, normalize, VERSION, tidyDesc, findRepeats};
 })();
