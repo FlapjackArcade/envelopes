@@ -2,7 +2,7 @@
    Nothing here talks to a server. All numbers are saved in this browser's own storage. */
 (() => {
 'use strict';
-const VERSION = '1.8.0';
+const VERSION = '1.8.1';
 const STORE_KEY = 'envelopes-state';
 const DB_NAME = 'envelopes-app';
 
@@ -171,7 +171,16 @@ function spentSince(id) {
 /* ---------------- sound (made on the fly, no files) ---------------- */
 let AC = null;
 function ac() {
-  if (!AC) { const C = window.AudioContext || window.webkitAudioContext; if (!C) return null; try { AC = new C(); } catch (e) { return null; } }
+  if (!AC) {
+    const C = window.AudioContext || window.webkitAudioContext; if (!C) return null;
+    try {
+      AC = new C();
+      /* everything goes through a soft low-pass so nothing sounds bright or tinny */
+      const lp = AC.createBiquadFilter(), g = AC.createGain();
+      lp.type = 'lowpass'; lp.frequency.value = 2200; lp.Q.value = .5; g.gain.value = .9;
+      lp.connect(g).connect(AC.destination); AC.out = lp;
+    } catch (e) { return null; }
+  }
   if (AC.state === 'suspended') AC.resume().catch(() => {});
   return AC;
 }
@@ -180,8 +189,8 @@ function tone(f, dur, type = 'sine', vol = .15, when = 0, slide) {
   const a = ac(); if (!a) return;
   const t = a.currentTime + when, o = a.createOscillator(), g = a.createGain();
   o.type = type; o.frequency.setValueAtTime(f, t); if (slide) o.frequency.exponentialRampToValueAtTime(slide, t + dur);
-  g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + .01); g.gain.exponentialRampToValueAtTime(.0001, t + dur);
-  o.connect(g).connect(a.destination); o.start(t); o.stop(t + dur + .02);
+  g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + .012); g.gain.exponentialRampToValueAtTime(.0001, t + dur);
+  o.connect(g).connect(a.out || a.destination); o.start(t); o.stop(t + dur + .02);
 }
 function noise(dur, vol = .12, when = 0, f1 = 800, f2 = 3000) {
   const a = ac(); if (!a) return;
@@ -189,21 +198,22 @@ function noise(dur, vol = .12, when = 0, f1 = 800, f2 = 3000) {
   for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n);
   const s = a.createBufferSource(), f = a.createBiquadFilter(), g = a.createGain();
   s.buffer = buf; f.type = 'bandpass'; f.frequency.setValueAtTime(f1, t); f.frequency.exponentialRampToValueAtTime(f2, t + dur); g.gain.value = vol;
-  s.connect(f).connect(g).connect(a.destination); s.start(t);
+  s.connect(f).connect(g).connect(a.out || a.destination); s.start(t);
 }
+/* warm and low: soft sine tones, round woody taps, nothing twangy */
 const SFX = {
-  tap() { tone(700, .045, 'triangle', .05); },
-  pop() { tone(520, .09, 'sine', .14, 0, 1100); },
-  flap() { noise(.09, .1, 0, 500, 1500); },
-  swish() { noise(.22, .12, 0, 900, 4200); },
-  coin() { tone(1320, .07, 'square', .045); tone(1980, .2, 'square', .04, .06); },
-  chaching() { noise(.12, .16, 0, 3000, 7000); tone(1568, .45, 'triangle', .12, .08); tone(2093, .6, 'triangle', .1, .16); tone(2637, .5, 'sine', .06, .2); },
-  error() { tone(200, .14, 'sawtooth', .07); tone(150, .22, 'sawtooth', .07, .13); },
-  unlock() { tone(660, .08, 'sine', .1); tone(990, .14, 'sine', .1, .08); },
-  stamp() { tone(90, .12, 'sine', .25, 0, 50); noise(.06, .14, 0, 300, 200); },
+  tap() { tone(300, .06, 'sine', .07, 0, 240); },
+  pop() { tone(240, .1, 'sine', .09, 0, 380); },
+  flap() { noise(.09, .06, 0, 260, 700); },
+  swish() { noise(.2, .06, 0, 350, 1300); },
+  coin() { tone(660, .08, 'sine', .045); tone(990, .22, 'sine', .03, .05); },
+  chaching() { noise(.1, .04, 0, 500, 1400); tone(392, .5, 'sine', .07, .05); tone(523, .6, 'sine', .06, .1); tone(659, .7, 'sine', .05, .16); },
+  error() { tone(196, .16, 'sine', .08, 0, 165); tone(147, .24, 'sine', .07, .14); },
+  unlock() { tone(392, .1, 'sine', .08); tone(587, .2, 'sine', .07, .09); },
+  stamp() { tone(90, .12, 'sine', .2, 0, 55); noise(.06, .08, 0, 250, 180); },
 };
-SFX.clink = () => { tone(2637, .05, 'triangle', .07); tone(3520, .1, 'sine', .05, .045); tone(4186, .22, 'sine', .035, .09); };
-SFX.sparkle = () => { [2093, 2637, 3136, 4186].forEach((f, i) => tone(f, .16, 'sine', .045, i * .05)); };
+SFX.clink = () => { tone(784, .07, 'sine', .045); tone(1175, .26, 'sine', .028, .05); };
+SFX.sparkle = () => { [523, 659, 784, 1046].forEach((f, i) => tone(f, .35, 'sine', .04, i * .07)); };
 function sfx(n) { if (S.settings.sound === false) return; try { SFX[n](); } catch (e) {} }
 
 /* ---------------- motion helpers ---------------- */
@@ -315,7 +325,7 @@ function toast(msg, ms = 2600, act) {
   t.onclick = act ? ev => { if (ev.target.closest('.tact')) { t.classList.remove('on'); clearTimeout(toastT); t.onclick = null; act.fn(); } } : null;
   t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), ms);
 }
-function sfxTick(i) { if (S.settings.sound === false) return; try { tone(520 + Math.min(i, 40) * 22, .05, 'triangle', .06); } catch (e) {} }
+function sfxTick(i) { if (S.settings.sound === false) return; try { tone(260 + Math.min(i, 40) * 7, .06, 'sine', .05); } catch (e) {} }
 
 /* ---------------- envelope card ---------------- */
 function envState(e) {
