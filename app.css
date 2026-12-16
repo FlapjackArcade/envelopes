@@ -324,3 +324,20 @@ body.calm *,body.calm *::before,body.calm *::after{animation-duration:.01ms!impo
 .pour-bubble small{display:block;font-size:11px;font-weight:800;opacity:.75;margin-top:-1px}
 .toast.has-act{display:flex;align-items:center;gap:12px;padding:8px 8px 8px 18px}
 .toast .tact{background:#1f8a5b;color:#fff;font-weight:900;padding:8px 14px;border-radius:999px}
+.loose{touch-action:none;-webkit-touch-callout:none}
+.loose.lifting{transform:scale(.94);opacity:.75}
+.loose.shake{animation:shake .5s}
+.env.drop-target{transform:scale(1.08);box-shadow:0 0 0 4px #fff9,0 0 34px 8px var(--gold),0 10px 22px rgba(0,0,0,.3);z-index:6;transition:transform .2s cubic-bezier(.2,1.6,.4,1)}
+.drag-wad{position:absolute;left:0;top:0;width:0;height:0;will-change:transform;z-index:2}
+.drag-wad .wb{position:absolute;left:-36px;top:-18px;width:72px;height:34px;border-radius:5px;background:#8fd694;border:2px solid #2f8a4c;box-shadow:0 4px 10px rgba(0,0,0,.3);transition:transform .2s}
+.drag-wad .wb:nth-child(1){transform:rotate(-8deg) translate(-3px,4px)}
+.drag-wad .wb:nth-child(2){transform:rotate(5deg) translate(3px,1px)}
+.drag-wad .wb:nth-child(3){transform:rotate(-1deg)}
+.drag-wad .wb:nth-child(3)::after{content:"$";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-weight:900;color:#2f8a4c;font-size:18px}
+.drag-wad span{position:absolute;left:50%;top:22px;transform:translateX(-50%);background:var(--gold);color:#3b2a00;font-weight:900;font-size:14px;padding:3px 10px;border-radius:999px;white-space:nowrap;box-shadow:0 3px 8px rgba(0,0,0,.3)}
+.drag-wad.over .wb:nth-child(1){transform:rotate(-14deg) translate(-8px,6px) scale(1.1)}
+.drag-wad.over .wb:nth-child(2){transform:rotate(10deg) translate(8px,0) scale(1.1)}
+.drag-wad.over .wb:nth-child(3){transform:scale(1.15)}
+.chips.presets{justify-content:center;margin-top:8px}
+.chips.presets .chip{background:#fff3c4;color:#6b4a00}
+.pad .btn[disabled]{opacity:.4}
