@@ -2,7 +2,7 @@
    Nothing here talks to a server. All numbers are saved in this browser's own storage. */
 (() => {
 'use strict';
-const VERSION = '1.8.1';
+const VERSION = '1.9.0';
 const STORE_KEY = 'envelopes-state';
 const DB_NAME = 'envelopes-app';
 
@@ -40,7 +40,7 @@ const SOURCES = ['Paycheck','Side job','Tips','Gift','Other'];
 function blank() {
   return {v:1, setupDone:false, name:'', period:'biweekly', usualPay:0, cash:0, envelopes:[], tx:[], lastPayday:null, nextPayday:null, freshAt:null, billIgnore:[], billNames:{},
     bank:{bal:null, asOf:null, src:'', cap:true, tx:[], importedAt:null, sortFrom:null},
-    settings:{sound:true, motion:'full', theme:'classic', mode:'auto', simple:false, pin:null, lockAfter:60, hideTip:false, hidePinTip:false, hideGuide:false, favAmt:2000, startQuick:false}, createdAt:Date.now(), updatedAt:0};
+    settings:{sound:true, motion:'full', theme:'classic', mode:'auto', simple:false, pin:null, lockAfter:60, hideTip:false, hidePinTip:false, hideGuide:false, favAmt:2000, startQuick:false, layout:'cards'}, createdAt:Date.now(), updatedAt:0};
 }
 function normalize(o) {
   const b = blank();
@@ -67,6 +67,7 @@ function normalize(o) {
   if (!THEMES.some(t => t[0] === s.settings.theme)) s.settings.theme = 'classic';
   if (!['auto', 'day', 'night'].includes(s.settings.mode)) s.settings.mode = 'auto';
   s.settings.simple = !!s.settings.simple;
+  if (!['cards', 'box'].includes(s.settings.layout)) s.settings.layout = 'cards';
   return s;
 }
 let S = blank();
@@ -338,7 +339,7 @@ function envState(e) {
 function cashHTML(n) { let h = ''; for (let i = 0; i < n; i++) h += `<div class="b" style="transform:translate(${(i - 1) * 4}px,${i * -3}px) rotate(${(i - 1) * 4}deg)"></div>`; return h; }
 function envHTML(e, i = 0, enter = false) {
   const s = envState(e);
-  return `<button class="env${enter ? ' enter' : ''}" data-id="${e.id}" style="--c:${e.color};--i:${i}" aria-label="${esc(e.name)} ${fmt(e.bal)}">
+  return `<button class="env${enter ? ' enter' : ''}" data-id="${e.id}" style="--c:${e.color};--i:${i};--t:${i % 3}" aria-label="${esc(e.name)} ${fmt(e.bal)}">
     <div class="cash">${cashHTML(s.bills)}</div><div class="pocket"></div><div class="flap"></div>
     <div class="stamp">${e.emoji}</div>
     <div class="badge ${s.badge}">${s.badge === 'full' ? 'FULL' : s.badge === 'empty' ? 'EMPTY' : s.badge === 'due' ? (s.bp.days ? `DUE IN ${s.bp.days}D` : 'DUE TODAY') : ''}</div>
@@ -380,7 +381,7 @@ function renderHeader() {
       bb.className = 'bankchip' + (left < 0 ? ' neg' : '');
       const todo = bankTodo().length;
       bb.classList.toggle('todo', !!todo);
-      bb.innerHTML = `<span>🏦</span><b>Bank ${fmt(bankNow())}</b><i>${todo ? `📥 ${todo} to sort ›` : left < 0 ? `Envelopes are ${fmt(-left)} over ⚠️` : left ? `${fmt(left)} not in envelopes yet` : 'Every dollar has a job 🙌'}</i>`;
+      bb.innerHTML = `<span>🏦</span><b>Bank ${fmt(bankNow())}</b><i>${todo ? `🧾 ${todo} to sort ›` : left < 0 ? `Envelopes are ${fmt(-left)} over ⚠️` : left ? `${fmt(left)} not in envelopes yet` : 'Every dollar has a job 🙌'}</i>`;
     }
   }
   renderFavs();
@@ -425,8 +426,12 @@ function renderGrid(enterAll = false) {
   const lockTip = (S.setupDone && !S.settings.pin && !S.settings.hidePinTip) ? `<div class="lock-tip" style="grid-column:1/-1"><div class="lt-ico">🔒</div><div class="lt-body"><b>Lock your envelopes</b><span>${bankSet() ? 'Your bank balance and spending are in here.' : 'Your budget is in here.'} A 4-digit passcode keeps it private when someone picks up your phone.</span>
     <div class="lt-b"><button type="button" class="lt-on" data-a="pinon">Turn on a passcode</button><button type="button" class="lt-no" data-a="hidepintip">Not now</button></div></div></div>` : '';
   const guide = guideHTML();
-  if (!S.envelopes.length) { g.innerHTML = tip + `<div class="empty-state">No envelopes yet.<br>Tap New envelope to make one.</div>`; return; }
-  g.innerHTML = tip + guide + lockTip + S.envelopes.map((e, i) => envHTML(e, i, enterAll || firstRender)).join('') + `<div class="grid-hint">Tap an envelope to spend or add. Hold one to pour money in, or drag your loose cash onto it. 💸</div>`;
+  if (!S.envelopes.length) { g.classList.remove('box'); g.innerHTML = tip + `<div class="empty-state">No envelopes yet.<br>Tap New envelope to make one.</div>`; return; }
+  const box = S.settings.layout === 'box', items = S.envelopes.map((e, i) => envHTML(e, i, enterAll || firstRender)).join('');
+  g.classList.toggle('box', box);
+  g.innerHTML = tip + guide + lockTip + (box
+    ? `<div class="fbox"><div class="fbox-in">${items}</div><div class="fbox-lip"><span>Tap one to pull it up · swipe right to add, left to spend</span></div></div>`
+    : items + `<div class="grid-hint">Tap an envelope, or swipe it: right to add, left to spend. Hold one to pour money in, or drag your loose cash onto it. 💸</div>`);
   $$('.env.enter', g).forEach(el => el.addEventListener('animationend', () => el.classList.remove('enter'), {once:true}));
   firstRender = false;
 }
@@ -440,7 +445,7 @@ function setView(v) {
   $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.view === v));
   $$('.view').forEach(s => s.classList.toggle('active', s.id === 'view-' + v));
   $('#paydayBtn').classList.toggle('gone', v !== 'env');
-  if (v === 'hist') renderHist();
+  if (v === 'hist') { ledgerPage = 0; renderHist(); }
   if (v === 'more') renderMore();
   if (v === 'env') renderGrid(true);
   window.scrollTo(0, 0);
@@ -465,7 +470,7 @@ function closeSheet() {
 $('#sheetBg').addEventListener('click', () => closeSheet());
 $('#sheet').addEventListener('click', e => { if (e.target.closest('[data-a="close"]')) closeSheet(); });
 let tStart = null;
-$('#sheet').addEventListener('touchstart', e => { const sh = $('#sheet'); tStart = sh.scrollTop <= 0 && !e.target.closest('input,.keypad,.split,.amtfield,.quick') ? e.touches[0].clientY : null; }, {passive:true});
+$('#sheet').addEventListener('touchstart', e => { const sh = $('#sheet'); tStart = sh.scrollTop <= 0 && !e.target.closest('input,.keypad,.split,.amtfield,.quick,.rcpt') ? e.touches[0].clientY : null; }, {passive:true});
 $('#sheet').addEventListener('touchend', e => { if (tStart != null && e.changedTouches[0].clientY - tStart > 110) closeSheet(); tStart = null; }, {passive:true});
 
 /* keypad */
@@ -964,18 +969,72 @@ function txListHTML(list) {
   return h;
 }
 $('#sheet').addEventListener('click', ev => { const b = ev.target.closest('[data-tx]'); if (b) openTx(b.dataset.tx); });
-function renderHist() {
-  const since = sinceDate(), live = S.tx.filter(t => !t.undone && (!since || new Date(t.at) >= since));
-  const inn = live.filter(t => t.kind === 'payday' || (t.kind === 'income')).reduce((a, t) => a + t.amt, 0);
-  const out = live.filter(t => t.kind === 'spend').reduce((a, t) => a + t.amt, 0);
-  const rows = S.envelopes.map(e => ({e, s:spentSince(e.id)})).filter(x => x.s > 0 || x.e.plan > 0);
-  $('#periodCard').innerHTML = `<div class="card"><h4>${since ? 'Since payday, ' + since.toLocaleDateString('en-US', {month:'short', day:'numeric'}) : 'So far'}</h4>
-    <div class="pc-nums"><div><b id="hIn">${fmt(inn)}</b><span>Came in</span></div><div><b id="hOut">${fmt(out)}</b><span>Spent</span></div><div><b>${fmt(totalInEnv() + S.cash)}</b><span>Still have</span></div></div>
-    <div class="pbar">${rows.map(x => `<div class="pr"><div class="pn">${x.e.emoji} ${esc(x.e.name)}</div><div class="pt"><i data-w="${x.e.plan ? clamp(x.s / x.e.plan, 0, 1) * 100 : (x.s ? 100 : 0)}"></i></div><div class="pv">${fmt(x.s)}</div></div>`).join('')}</div>
-    ${rows.length ? '<div class="note" style="margin:8px 0 0">Bars show spending against each payday amount.</div>' : ''}</div>`;
-  requestAnimationFrame(() => requestAnimationFrame(() => $$('#periodCard .pt i').forEach(i => i.style.width = i.dataset.w + '%')));
-  $('#histList').innerHTML = txListHTML(S.tx.slice(0, 300));
+/* history as a ledger: one lined page per pay period, newest page first */
+let ledgerPage = 0;
+function ledgerPages() {
+  const pages = []; let cur = [];
+  for (const t of S.tx) { cur.push(t); if (t.kind === 'payday' && !t.undone) { pages.push(cur); cur = []; } }
+  if (cur.length || !pages.length) pages.push(cur);
+  return pages;
 }
+const mdy = at => { const d = new Date(at); return `${d.getMonth() + 1}/${d.getDate()}`; };
+const monDay = at => new Date(at).toLocaleDateString('en-US', {month:'short', day:'numeric'});
+function ledgerRow(t, i) {
+  let title, sub, inn = '', out = '', mv = '';
+  if (t.kind === 'payday') { title = t.note || 'Payday'; sub = `split into ${t.alloc.length}`; inn = fmt(t.amt); }
+  else if (t.kind === 'income') { title = t.note || 'Extra money'; sub = nameOf(t.to, t); inn = fmt(t.amt); }
+  else if (t.kind === 'spend') { title = t.note || 'Spent'; sub = nameOf(t.from, t); out = fmt(t.amt); }
+  else { title = t.note || 'Moved'; sub = `${nameOf(t.from, t)} → ${nameOf(t.to, t)}`; mv = fmt(t.amt); }
+  return `<button class="tx lg-row${t.undone ? ' undone' : ''}" data-tx="${t.id}" style="--i:${i}"><span class="lg-d">${mdy(t.at)}</span><span class="lg-w"><b>${esc(title)}</b><small>${esc(sub)}</small></span><span class="lg-in">${inn}</span><span class="lg-out${mv ? ' mv' : ''}">${mv ? '↔ ' + mv : out}</span></button>`;
+}
+function renderHist() {
+  $('#periodCard').innerHTML = '';
+  const pages = ledgerPages(); ledgerPage = clamp(ledgerPage, 0, pages.length - 1);
+  const list = pages[ledgerPage], lastT = list[list.length - 1];
+  const pd = lastT && lastT.kind === 'payday' && !lastT.undone ? lastT : null;
+  const next = ledgerPage ? pages[ledgerPage - 1][pages[ledgerPage - 1].length - 1] : null;
+  const live = list.filter(t => !t.undone);
+  const inn = live.filter(t => t.kind === 'payday' || t.kind === 'income').reduce((a, t) => a + t.amt, 0);
+  const out = live.filter(t => t.kind === 'spend').reduce((a, t) => a + t.amt, 0);
+  const spentBy = {};
+  live.forEach(t => { if (t.kind === 'spend') spentBy[t.from] = (spentBy[t.from] || 0) + t.amt; });
+  const where = Object.entries(spentBy).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([id, s]) => {
+    const e = env(id), t0 = live.find(t => t.from === id), w = e && e.plan ? clamp(s / e.plan, 0, 1) * 100 : 100;
+    return `<div class="lg-wh"><span class="lg-wn">${emojiOf(id, t0)} ${esc(nameOf(id, t0))}</span><i class="lg-dots"></i><b>${fmt(s)}</b><span class="lg-wb"><i style="width:${w}%"></i></span></div>`;
+  }).join('');
+  const title = pd ? `Pay period from ${monDay(pd.at)}${next ? ' to ' + monDay(next.at) : ''}` : pages.length > 1 && ledgerPage === pages.length - 1 ? 'Before your first payday' : 'So far';
+  const rows = list.filter(t => t !== pd).reverse().map((t, i) => ledgerRow(t, Math.min(i, 20))).join('');
+  const last = ledgerPage === pages.length - 1;
+  $('#histList').innerHTML = `<div class="ledger">
+    <div class="lg-page" id="lgPage">
+      <div class="lg-head"><div class="lg-title">${title}</div><div class="lg-pg">Page ${pages.length - ledgerPage} of ${pages.length}</div></div>
+      ${pd ? `<button type="button" class="lg-stamp" data-tx="${pd.id}"><b>Payday</b><span>${monDay(pd.at)}</span><i>+${fmt(pd.amt)}</i></button>` : ''}
+      <div class="lg-cols"><span>Date</span><span>What</span><span>In</span><span>Out</span></div>
+      <div class="lg-lines">${rows || '<div class="lg-none">Nothing written on this page yet.</div>'}</div>
+      <div class="lg-tot"><span>Came in</span><b id="hIn">${fmt(inn)}</b><span>Spent</span><b id="hOut">${fmt(out)}</b></div>
+      ${where ? `<div class="lg-where"><div class="lg-sub">Where it went</div>${where}</div>` : ''}
+    </div>
+    <div class="lg-nav"><button type="button" data-pg="1"${last ? ' disabled' : ''}>‹ Older page</button><button type="button" data-pg="-1"${ledgerPage ? '' : ' disabled'}>Newer page ›</button></div>
+  </div>`;
+}
+function turnPage(d) {
+  const n = clamp(ledgerPage + d, 0, ledgerPages().length - 1); if (n === ledgerPage) return;
+  const pg = $('#lgPage'); sfx('swish');
+  if (calm() || !pg || !pg.animate) { ledgerPage = n; renderHist(); return; }
+  pg.animate([{transform:'perspective(1400px) rotateY(0)', opacity:1}, {transform:`perspective(1400px) rotateY(${d > 0 ? -75 : 75}deg)`, opacity:.2}], {duration:210, easing:'ease-in', fill:'forwards'}).finished.catch(() => {}).then(() => {
+    ledgerPage = n; renderHist();
+    const np = $('#lgPage'); np?.animate([{transform:`perspective(1400px) rotateY(${d > 0 ? 75 : -75}deg)`, opacity:.2}, {transform:'perspective(1400px) rotateY(0)', opacity:1}], {duration:260, easing:'cubic-bezier(.2,1.2,.4,1)'});
+  });
+}
+$('#histList').addEventListener('click', ev => { const b = ev.target.closest('[data-pg]'); if (b && !b.disabled) turnPage(+b.dataset.pg); });
+(() => {
+  let p0 = null;
+  $('#histList').addEventListener('touchstart', ev => { p0 = ev.touches.length === 1 ? {x:ev.touches[0].clientX, y:ev.touches[0].clientY} : null; }, {passive:true});
+  $('#histList').addEventListener('touchend', ev => {
+    if (!p0) return; const t = ev.changedTouches[0], dx = t.clientX - p0.x, dy = t.clientY - p0.y; p0 = null;
+    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) turnPage(dx < 0 ? 1 : -1);
+  }, {passive:true});
+})();
 $('#histList').addEventListener('click', ev => { const b = ev.target.closest('[data-tx]'); if (b) openTx(b.dataset.tx); });
 function openTx(tid) {
   const t = S.tx.find(x => x.id === tid); if (!t) return;
@@ -1017,7 +1076,7 @@ function renderMore() {
     <button class="set" data-a="favamt"><span class="si">⭐</span>Favorites + button<span class="sv">${fmt(S.settings.favAmt).replace('.00', '')}</span></button>
     <button class="set" data-a="startq"><span class="si">🚀</span>When I open the app<span class="sv">${S.settings.startQuick ? 'Show Quick add' : 'Show envelopes'}</span></button>
     <div class="grp">Fun</div>
-    <button class="set" data-a="look"><span class="si">🎨</span>Look<span class="sv">${esc(themeName())} · ${isNight() ? 'Night' : 'Day'}${S.settings.mode === 'auto' ? ' (auto)' : ''}</span></button>
+    <button class="set" data-a="look"><span class="si">🎨</span>Look<span class="sv">${esc(themeName())} · ${isNight() ? 'Night' : 'Day'}${S.settings.mode === 'auto' ? ' (auto)' : ''}${S.settings.layout === 'box' ? ' · File box' : ''}</span></button>
     <button class="set" data-a="sound"><span class="si">${S.settings.sound ? '🔊' : '🔈'}</span>Sounds<span class="sv">${S.settings.sound ? 'On' : 'Off'}</span></button>
     <button class="set" data-a="motion"><span class="si">✨</span>Animations<span class="sv">${calm() ? 'Calm' : 'Full'}</span></button>
     <button class="set" data-a="party"><span class="si">🎊</span>Throw confetti<span class="sv">Just because</span></button>
@@ -1325,15 +1384,51 @@ $('#envGrid').addEventListener('pointerdown', ev => {
   hold = {el, id:el.dataset.id, x:ev.clientX, y:ev.clientY, pid:ev.pointerId, pouring:false, total:0, n:0};
   hold.timer = setTimeout(startPour, 380);
 });
-$('#envGrid').addEventListener('pointermove', ev => {
+document.addEventListener('pointermove', ev => {
+  if (swipe) { if (ev.pointerId === swipe.pid) moveSwipe(ev.clientX); return; }
   if (!hold || hold.pouring || ev.pointerId !== hold.pid) return;
-  if (Math.hypot(ev.clientX - hold.x, ev.clientY - hold.y) > 10) { clearTimeout(hold.timer); hold = null; }
+  const dx = ev.clientX - hold.x, dy = ev.clientY - hold.y;
+  if (Math.hypot(dx, dy) > 10) {
+    const h = hold; clearTimeout(h.timer); hold = null;
+    if (Math.abs(dx) > Math.abs(dy) * 1.2 && !busy && !sheetOpen && !locked) { startSwipe(h); moveSwipe(ev.clientX); }
+  }
 });
 ['pointerup', 'pointercancel'].forEach(t => document.addEventListener(t, ev => {
+  if (swipe && ev.pointerId === swipe.pid) { endSwipe(t === 'pointercancel'); return; }
   if (!hold || ev.pointerId !== hold.pid) return;
   if (hold.pouring) finishPour(); else { clearTimeout(hold.timer); hold = null; }
 }));
-document.addEventListener('touchmove', ev => { if (hold && hold.pouring) ev.preventDefault(); }, {passive:false});
+document.addEventListener('touchmove', ev => { if ((hold && hold.pouring) || swipe) ev.preventDefault(); }, {passive:false});
+
+/* swipe an envelope: right to add money, left to spend */
+let swipe = null;
+const SWIPE_GO = 72;
+function startSwipe(h) {
+  const r = h.el.getBoundingClientRect();
+  swipe = {el:h.el, id:h.id, x0:h.x, pid:h.pid, r, dx:0, armed:false, lim:Math.max(r.width * .62, 120)};
+  const p = document.createElement('div'); p.className = 'swipe-pill'; fx().appendChild(p); swipe.pill = p;
+  h.el.style.transition = 'none'; h.el.classList.add('swiping'); skipClickUntil = Date.now() + 100000;
+}
+function moveSwipe(x) {
+  const s = swipe, dx = clamp(x - s.x0, -s.lim, s.lim), add = dx > 0, w = Math.abs(dx);
+  s.dx = dx;
+  s.el.style.transform = calm() ? `translateX(${dx}px)` : `translateX(${dx}px) rotate(${dx / 45}deg)`;
+  const armed = w >= SWIPE_GO, p = s.pill;
+  p.className = 'swipe-pill ' + (add ? 'add' : 'spend') + (armed ? ' go' : '');
+  Object.assign(p.style, {top:s.r.top + 'px', height:s.r.height + 'px', width:w + 'px', left:(add ? s.r.left : s.r.right - w) + 'px'});
+  p.innerHTML = `<span>${add ? '💵<b>Add</b>' : '🛍️<b>Spend</b>'}</span>`;
+  if (armed !== s.armed) { s.armed = armed; if (armed) { sfx('tap'); try { navigator.vibrate && navigator.vibrate(8); } catch (x) {} } }
+}
+function endSwipe(cancel) {
+  const s = swipe; swipe = null; if (!s) return;
+  skipClickUntil = Date.now() + 500;
+  const go = !cancel && s.armed, add = s.dx > 0, el = s.el, p = s.pill;
+  el.style.transition = 'transform .3s cubic-bezier(.3,1.5,.45,1)'; el.style.transform = '';
+  setTimeout(() => { el.style.transition = ''; el.classList.remove('swiping'); }, 320);
+  p.classList.add('bye'); setTimeout(() => p.remove(), 260);
+  if (!go || busy || sheetOpen || !env(s.id)) return;
+  if (add) { sfx('flap'); addFlow(s.id); } else { sfx('flap'); spendFlow(s.id); }
+}
 $('#envGrid').addEventListener('contextmenu', ev => { if (ev.target.closest('.env')) ev.preventDefault(); });
 function startPour() {
   const h = hold; if (!h) return;
@@ -2043,14 +2138,14 @@ function bankMatch(b) {
 }
 function afterImport() {
   const n = bankTodo().length;
-  if (n) { setTimeout(() => toast(`📥 ${n} bank ${n === 1 ? 'entry' : 'entries'} to sort`, 2600), 900); sortSheet(); } else bankSheet();
+  if (n) { setTimeout(() => toast(`🧾 ${n} ${n === 1 ? 'receipt' : 'receipts'} to sort`, 2600), 900); sortSheet(); } else bankSheet();
 }
 function sortSheet() {
   if (busy) return;
   const list = bankTodo(), b = list[0];
   if (!b) {
     const older = S.bank.tx.some(t => bankState(t) === 'old');
-    const sh = openSheet(`<h2>📥 Bank entries</h2><div class="bankhero">🎉</div>
+    const sh = openSheet(`<h2>🧾 Receipts</h2><div class="bankhero">🎉</div>
       <p class="note" style="text-align:center">Nothing to sort. Every bank charge has an envelope.${older ? ` Entries from before ${fmtDay(S.bank.sortFrom)} count as history, since your envelopes started after them.` : ''}</p>
       ${older ? `<button class="btn ghost" id="sEarlier">Also sort the 7 days before that</button>` : ''}
       <button class="btn" id="sDone">Done</button>`);
@@ -2059,9 +2154,13 @@ function sortSheet() {
     return;
   }
   const charge = b.amt < 0, amt = Math.abs(b.amt), m = charge ? bankMatch(b) : null;
-  const sh = openSheet(`<h2>📥 Sort your bank ${list.length === 1 ? 'entry' : 'entries'}</h2><div class="sub">${list.length} to go</div>
-    <div class="bcard ${charge ? 'out' : 'in'}" id="sCard"><div class="bcd">${esc(fmtDay(b.d))} · ${charge ? 'Charge' : 'Deposit'}</div>
-      <div class="bca">${charge ? '-' : '+'}${fmt(amt)}</div><div class="bcn">${esc(b.desc || (charge ? 'Bank charge' : 'Deposit'))}</div></div>
+  const sh = openSheet(`<h2>🧾 Sort your ${list.length === 1 ? 'receipt' : 'receipts'}</h2><div class="sub">${list.length} to go</div>
+    <div class="rcpt-wrap${list.length > 1 ? ' pile' : ''}"><div class="bcard rcpt ${charge ? 'out' : 'in'}" id="sCard">
+      <div class="rc-top">${charge ? 'Receipt' : 'Deposit slip'}</div>
+      <div class="bcn">${esc(b.desc || (charge ? 'Bank charge' : 'Deposit'))}</div>
+      <div class="bcd">${esc(fmtDay(b.d))} · ${charge ? 'Charge' : 'Deposit'}</div>
+      <div class="rc-tot"><span>Total</span><b class="bca">${charge ? '-' : '+'}${fmt(amt)}</b></div>
+      ${charge ? '<div class="rc-hint">Flick me into an envelope, or tap one</div>' : '<div class="rc-hint">Thanks for banking</div>'}</div></div>
     ${m ? `<div class="bmatch"><span>Looks like you already logged this: ${esc(emojiOf(m.from, m))} ${esc(nameOf(m.from, m))}, ${esc(new Date(m.at).toLocaleDateString('en-US', {month:'short', day:'numeric'}))}${m.note ? ' (' + esc(m.note) + ')' : ''}</span><button type="button" id="sMatch">Yes, that's it</button></div>` : ''}
     ${charge ? `<h3>Which envelope paid for it?</h3>
       <div class="pickgrid ready" id="sGrid">${S.envelopes.map(e => `<button type="button" class="pick" data-id="${e.id}" style="--c:${e.color}"><span class="pe">${e.emoji}</span><span class="pn">${esc(e.name)}</span><span class="pb${e.bal < amt ? ' short' : ''}">${fmt(e.bal)}</span></button>`).join('')}
@@ -2072,21 +2171,65 @@ function sortSheet() {
   const next = () => { renderAll(); if (bankTodo().length) sortSheet(); else { sfx('chaching'); if (!calm()) confetti(60); closeSheet(); toast('All sorted! Every bank charge has an envelope 🎉', 3200); } };
   const flyCard = async el => {
     const card = $('#sCard', sh); if (calm() || !card || !el) return;
-    const a = card.getBoundingClientRect(), z = el.getBoundingClientRect();
-    await card.animate([{transform:'none', opacity:1}, {transform:`translate(${z.left + z.width / 2 - (a.left + a.width / 2)}px,${z.top + z.height / 2 - (a.top + a.height / 2)}px) scale(.15) rotate(-12deg)`, opacity:.2}], {duration:420, easing:'cubic-bezier(.5,0,.8,.4)', fill:'forwards'}).finished.catch(() => {});
+    const a = card.getBoundingClientRect(), z = el.getBoundingClientRect(), cur = card.style.transform || '';
+    card.style.transition = '';
+    await card.animate([{transform:cur || 'none', opacity:1}, {transform:`translate(${z.left + z.width / 2 - (a.left + a.width / 2)}px,${z.top + z.height / 2 - (a.top + a.height / 2)}px) ${cur} scale(.15) rotate(-12deg)`, opacity:.2}], {duration:380, easing:'cubic-bezier(.5,0,.8,.4)', fill:'forwards'}).finished.catch(() => {});
   };
   $('#sLater', sh).addEventListener('click', () => closeSheet());
   $('#sSkip', sh).addEventListener('click', () => { b.s = 'skip'; save(); sfx('swish'); next(); });
   $('#sMatch', sh)?.addEventListener('click', () => { b.s = 'skip'; b.m = m.id; save(); sfx('pop'); toast('Matched it up ✓'); next(); });
-  if (charge) $('#sGrid', sh).addEventListener('click', async ev => {
-    const p = ev.target.closest('.pick'); if (!p || picked) return;
+  const choose = async p => {
+    if (!p || picked) return;
     picked = true; const id = p.dataset.id;
     cls(p, 'bump', 400); sfx('coin'); await flyCard(p);
     const t = doSpend(id, amt, b.desc ? b.desc.slice(0, 40) : 'Bank charge'); t.bk = b.k; save();
     const short = id === 'loose' ? Math.max(0, -S.cash) : Math.max(0, -(env(id)?.bal || 0));
     next();
     if (short > 0) toast(`${nameOf(id)} is ${fmt(short)} below zero now`, 5000, S.cash > 0 && id !== 'loose' ? {label:'Cover it from loose cash', fn:() => { const c = Math.min(S.cash, short); doMove('loose', id, c, 'Covered a bank charge'); renderHeader(); refreshEnv(id); sfx('swish'); toast(`Covered ${fmt(c)} from loose cash`); }} : null);
-  });
+  };
+  if (charge) {
+    $('#sGrid', sh).addEventListener('click', ev => choose(ev.target.closest('.pick')));
+    /* pick the receipt up and flick it into an envelope */
+    const card = $('#sCard', sh); let dg = null;
+    const hotAt = (x, y) => {
+      card.style.visibility = 'hidden'; const hit = document.elementFromPoint ? document.elementFromPoint(x, y) : null; card.style.visibility = '';
+      const p = hit && hit.closest ? hit.closest('#sGrid .pick') : null;
+      if (p !== dg.over) { dg.over?.classList.remove('hot'); dg.over = p; if (p) { p.classList.add('hot'); sfx('tap'); } }
+    };
+    const aimed = d => {
+      /* the envelope closest to the line the receipt was thrown along */
+      const sp = Math.hypot(d.vx, d.vy); if (sp < .5) return null;
+      const ux = d.vx / sp, uy = d.vy / sp; let best = null, bd = 1e9;
+      Array.from(sh.querySelectorAll('#sGrid .pick')).forEach(p => {
+        const c = center(p), rx = c.x - d.lx, ry = c.y - d.ly, along = rx * ux + ry * uy, off = Math.abs(rx * uy - ry * ux);
+        if (along > 0 && along < 700 && off < 70 && off + along * .05 < bd) { bd = off + along * .05; best = p; }
+      });
+      return best;
+    };
+    const home = () => { card.classList.remove('held'); card.style.transition = 'transform .32s cubic-bezier(.3,1.5,.45,1)'; card.style.transform = ''; setTimeout(() => { card.style.transition = ''; }, 340); };
+    card.addEventListener('pointerdown', ev => {
+      if (picked || (ev.pointerType === 'mouse' && ev.button !== 0)) return;
+      dg = {x:ev.clientX, y:ev.clientY, lx:ev.clientX, ly:ev.clientY, t:performance.now(), vx:0, vy:0, pid:ev.pointerId, on:false, over:null};
+      try { card.setPointerCapture(ev.pointerId); } catch (x) {}
+    });
+    card.addEventListener('pointermove', ev => {
+      if (!dg || ev.pointerId !== dg.pid) return;
+      const now = performance.now(), dt = Math.max(8, now - dg.t);
+      dg.vx = dg.vx * .4 + (ev.clientX - dg.lx) / dt * .6; dg.vy = dg.vy * .4 + (ev.clientY - dg.ly) / dt * .6; dg.lx = ev.clientX; dg.ly = ev.clientY; dg.t = now;
+      const dx = ev.clientX - dg.x, dy = ev.clientY - dg.y;
+      if (!dg.on) { if (Math.hypot(dx, dy) < 6) return; dg.on = true; card.classList.add('held'); sfx('flap'); }
+      card.style.transform = `translate(${dx}px,${dy}px) rotate(${clamp(dx / 18, -14, 14)}deg) scale(.92)`;
+      hotAt(ev.clientX, ev.clientY);
+    });
+    const up = cancel => ev => {
+      if (!dg || ev.pointerId !== dg.pid) return; const d = dg; dg = null;
+      if (!d.on) return;
+      const p = cancel ? null : d.over || (performance.now() - d.t < 90 ? aimed(d) : null);
+      d.over?.classList.remove('hot');
+      if (p) { p.classList.add('hot'); setTimeout(() => p.classList.remove('hot'), 400); choose(p); } else { home(); sfx('tap'); }
+    };
+    card.addEventListener('pointerup', up(false)); card.addEventListener('pointercancel', up(true));
+  }
   else {
     $('#sPay', sh).addEventListener('click', () => { sfx('tap'); closeSheet().then(() => paydayFlow({amount:amt, bk:b.k})); });
     $('#sLoose', sh).addEventListener('click', async () => {
@@ -2118,7 +2261,7 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 }
 
 /* ---------------- look: themes, day and night, simple mode ---------------- */
-const THEMES = [['classic', 'Classic green', '#13664a', '#ffcf4a'], ['kraft', 'Kraft paper', '#c49a68', '#fff3dc'], ['ledger', 'Night ledger', '#1f3157', '#ffcf4a'], ['mint', 'Fresh mint', '#7fdcbc', '#ffffff']];
+const THEMES = [['classic', 'Classic green', '#13664a', '#ffcf4a', 'Classic'], ['kraft', 'Kraft paper', '#c49a68', '#fff3dc', 'Kraft'], ['ledger', 'Night ledger', '#1f3157', '#ffcf4a', 'Ledger'], ['mint', 'Fresh mint', '#7fdcbc', '#ffffff', 'Mint']];
 const darkMQ = window.matchMedia ? matchMedia('(prefers-color-scheme: dark)') : null;
 const themeName = () => (THEMES.find(t => t[0] === S.settings.theme) || THEMES[0])[1];
 function isNight(st = S.settings) { return st.mode === 'night' || (st.mode !== 'day' && !!darkMQ?.matches); }
@@ -2143,8 +2286,9 @@ function renderShelf() {
   const st = S.settings, night = isNight(), t = THEMES.find(x => x[0] === st.theme) || THEMES[0];
   p.innerHTML = `<div class="lookrow">
     <button type="button" class="look mode" data-l="mode"><span class="lk-i"><span class="sun">☀️</span><span class="moon">🌙</span></span><b>${night ? 'Night' : 'Day'}</b><small>${st.mode === 'auto' ? 'Auto' : 'Hold for auto'}</small></button>
-    <button type="button" class="look" data-l="theme"><span class="lk-i sw" style="--a:${t[2]};--b:${t[3]}"></span><b>${t[1]}</b><small>${THEMES.map(x => `<i class="${x === t ? 'on' : ''}"></i>`).join('')}</small></button>
+    <button type="button" class="look" data-l="theme"><span class="lk-i sw" style="--a:${t[2]};--b:${t[3]}"></span><b>${t[4]}</b><small>${THEMES.map(x => `<i class="${x === t ? 'on' : ''}"></i>`).join('')}</small></button>
     <button type="button" class="look${st.simple ? ' on' : ''}" data-l="simple"><span class="lk-i aa">Aa</span><b>Simple</b><small>${st.simple ? 'On' : 'Off'}</small></button>
+    <button type="button" class="look${st.layout === 'box' ? ' on' : ''}" data-l="layout"><span class="lk-i">${st.layout === 'box' ? '🗂️' : '✉️'}</span><b>${st.layout === 'box' ? 'File box' : 'Cards'}</b><small>Layout</small></button>
     <button type="button" class="look${st.sound ? ' on' : ''}" data-l="sound"><span class="lk-i">${st.sound ? '🔊' : '🔈'}</span><b>Sound</b><small>${st.sound ? 'On' : 'Off'}</small></button>
   </div><button type="button" class="shelf-grab" data-l="close" aria-label="Close"><i></i></button>`;
 }
@@ -2181,6 +2325,7 @@ function closeShelf() {
     if (k === 'mode') { if (held) { held = false; return; } const n = !isNight(); changeLook(() => { st.mode = n ? 'night' : 'day'; }); sfx(n ? 'flap' : 'pop'); }
     else if (k === 'theme') { const i = THEMES.findIndex(t => t[0] === st.theme); changeLook(() => { st.theme = THEMES[(i + 1) % THEMES.length][0]; }); sfx('swish'); toast(themeName(), 1400); }
     else if (k === 'simple') { changeLook(() => { st.simple = !st.simple; }); sfx('pop'); }
+    else if (k === 'layout') { changeLook(() => { st.layout = st.layout === 'box' ? 'cards' : 'box'; renderGrid(true); }); sfx('swish'); toast(st.layout === 'box' ? '🗂️ File box: tap one to pull it up' : '✉️ Cards', 1800); }
     else if (k === 'sound') { st.sound = !st.sound; save(); renderShelf(); if (view === 'more') renderMore(); if (st.sound) sfx('chaching'); }
     if (!calm()) cls($(`[data-l="${k}"] .lk-i`, p), 'spin', 500);
   });
@@ -2207,5 +2352,5 @@ function closeShelf() {
 })();
 
 // tiny hook for tests
-window.__envelopes = {get S() { return S; }, doPayday, doSpend, doMove, doIncome, undoTx, fillToPlan, normalize, VERSION, tidyDesc, findRepeats, applyLook, openShelf, closeShelf, isNight};
+window.__envelopes = {get S() { return S; }, doPayday, doSpend, doMove, doIncome, undoTx, fillToPlan, normalize, VERSION, tidyDesc, findRepeats, applyLook, openShelf, closeShelf, isNight, renderAll};
 })();
