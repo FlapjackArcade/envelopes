@@ -12,7 +12,11 @@ A fun, animated envelope budget app for my phone, inspired by the cash envelope 
 ## What it does
 
 - **Payday:** type what came in and the app fills each envelope to its plan, top to bottom, or splits it evenly. Anything left goes to loose cash. Then the cash flies into the envelopes.
-- **Spend:** tap an envelope, then Spend. Coins drop out and the balance counts down. If an envelope is short, it offers to cover the gap from another envelope, just like grabbing cash from another envelope.
+- **Tap an envelope:** type an amount, then Spend or Add, all on one screen. Add uses loose cash first.
+- **Hold an envelope:** money pours in, faster the longer you hold. Let go to stop, and Undo is one tap away.
+- **Drag loose cash:** drag the loose cash pile onto an envelope, then pick how much (it suggests what the envelope needs to reach its plan).
+- **Amounts:** every dollar amount opens a big keypad, and holding + or − keeps counting.
+- **Spend:** Coins drop out and the balance counts down. If an envelope is short, it offers to cover the gap from another envelope, just like grabbing cash from another envelope.
 - **Add and Move:** put loose cash or new money into an envelope, or move money between envelopes.
 - **History:** what came in and what was spent since the last payday, with an Undo on every entry.
 - **More:** name, paydays, envelope order, passcode, sounds, calm animations, backup and restore.

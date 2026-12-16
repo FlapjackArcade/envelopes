@@ -2,7 +2,7 @@
    Nothing here talks to a server. All numbers are saved in this browser's own storage. */
 (() => {
 'use strict';
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const STORE_KEY = 'envelopes-state';
 const DB_NAME = 'envelopes-app';
 
@@ -246,7 +246,14 @@ function confetti(n = 120) {
   requestAnimationFrame(step);
 }
 let toastT = null;
-function toast(msg, ms = 2600) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), ms); }
+function toast(msg, ms = 2600, act) {
+  const t = $('#toast');
+  t.innerHTML = `<span>${esc(msg)}</span>` + (act ? `<button type="button" class="tact">${esc(act.label)}</button>` : '');
+  t.classList.toggle('has-act', !!act);
+  t.onclick = act ? ev => { if (ev.target.closest('.tact')) { t.classList.remove('on'); clearTimeout(toastT); t.onclick = null; act.fn(); } } : null;
+  t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), ms);
+}
+function sfxTick(i) { if (S.settings.sound === false) return; try { tone(520 + Math.min(i, 40) * 22, .05, 'triangle', .06); } catch (e) {} }
 
 /* ---------------- envelope card ---------------- */
 function envState(e) {
@@ -293,7 +300,7 @@ function renderGrid(enterAll = false) {
   const g = $('#envGrid');
   const tip = (!standalone() && !S.settings.hideTip) ? `<div class="install-tip" style="grid-column:1/-1"><b>Tip:</b> add me to your Home Screen (Share, then Add to Home Screen) and use that icon. Safari and the Home Screen app keep separate envelopes. <button class="link" data-a="hidetip" style="color:var(--gold);padding:6px 0 0;text-align:left">Got it</button></div>` : '';
   if (!S.envelopes.length) { g.innerHTML = tip + `<div class="empty-state">No envelopes yet.<br>Tap New envelope to make one.</div>`; return; }
-  g.innerHTML = tip + S.envelopes.map((e, i) => envHTML(e, i, enterAll || firstRender)).join('');
+  g.innerHTML = tip + S.envelopes.map((e, i) => envHTML(e, i, enterAll || firstRender)).join('') + `<div class="grid-hint">Tap an envelope to spend or add. Hold one to pour money in, or drag your loose cash onto it. 💸</div>`;
   $$('.env.enter', g).forEach(el => el.addEventListener('animationend', () => el.classList.remove('enter'), {once:true}));
   firstRender = false;
 }
@@ -332,7 +339,7 @@ function closeSheet() {
 $('#sheetBg').addEventListener('click', () => closeSheet());
 $('#sheet').addEventListener('click', e => { if (e.target.closest('[data-a="close"]')) closeSheet(); });
 let tStart = null;
-$('#sheet').addEventListener('touchstart', e => { const sh = $('#sheet'); tStart = sh.scrollTop <= 0 && !e.target.closest('input,.keypad,.split') ? e.touches[0].clientY : null; }, {passive:true});
+$('#sheet').addEventListener('touchstart', e => { const sh = $('#sheet'); tStart = sh.scrollTop <= 0 && !e.target.closest('input,.keypad,.split,.amtfield,.quick') ? e.touches[0].clientY : null; }, {passive:true});
 $('#sheet').addEventListener('touchend', e => { if (tStart != null && e.changedTouches[0].clientY - tStart > 110) closeSheet(); tStart = null; }, {passive:true});
 
 /* keypad */
@@ -352,6 +359,72 @@ function bindKeypad(root, onChange, init = 0) {
 }
 const quickHTML = (adds = [500, 1000, 2000, 5000]) => `<div class="quick">${adds.map(a => `<button type="button" data-add="${a}">+${fmt(a).replace('.00', '')}</button>`).join('')}</div>`;
 function setBig(el, c, pop) { el.textContent = fmt(c); if (pop && !calm()) cls(el, 'pop', 200); }
+
+/* amount pad: a keypad that pops over anything, so nobody has to fight a text box */
+let padOpen = false;
+function amountPad({title = 'How much?', value = 0, hint = '', presets = [], max = null} = {}) {
+  return new Promise(resolve => {
+    const P = $('#pad');
+    let c = Math.max(0, Math.round(value) || 0), fresh = c > 0;
+    P.innerHTML = `<div class="pad-bg" data-p="cancel"></div><div class="pad-card" role="dialog" aria-modal="true">
+      <div class="grab"></div><button type="button" class="x" data-p="cancel" aria-label="Close">✕</button>
+      <h2>${esc(title)}</h2>
+      <div class="bigamt" id="padAmt">$0.00</div><div class="sub" id="padSub"></div>
+      ${presets.length ? `<div class="chips presets">${presets.map(p => `<button type="button" class="chip" data-set="${p.value}">${esc(p.label)}</button>`).join('')}</div>` : ''}
+      ${keypadHTML()}
+      <div class="quick">${[500, 1000, 5000, 10000].map(a => `<button type="button" data-add="${a}">+${fmt(a).replace('.00', '')}</button>`).join('')}<button type="button" data-p="clear" class="clr">Clear</button></div>
+      <button type="button" class="btn" data-p="done">Done</button></div>`;
+    const big = $('#padAmt', P), sub = $('#padSub', P);
+    const paint = pop => {
+      const over = max != null && c > max;
+      setBig(big, c, pop); big.classList.toggle('fresh', fresh && !over); big.classList.toggle('over', over);
+      sub.textContent = over ? `That's more than the ${fmt(max)} there is` : fresh ? 'Type to replace it, or ⌫ to change it' : hint;
+      $('[data-p="done"]', P).disabled = over;
+    };
+    paint(false);
+    P.classList.remove('hidden'); void P.offsetWidth; P.classList.add('on'); padOpen = true; sfx('pop');
+    const end = v => {
+      P.classList.remove('on'); P.onclick = null; padOpen = false;
+      setTimeout(() => { if (!padOpen) { P.classList.add('hidden'); P.innerHTML = ''; } }, calm() ? 0 : 260);
+      resolve(v);
+    };
+    P.onclick = ev => {
+      const k = ev.target.closest('[data-k]'), add = ev.target.closest('[data-add]'), p = ev.target.closest('[data-p]'), set = ev.target.closest('[data-set]');
+      if (set) { c = +set.dataset.set; fresh = false; sfx('pop'); paint(true); return; }
+      if (k) {
+        let s = k.dataset.k === '⌫' ? String(c || '').slice(0, -1) : ((fresh ? '' : String(c || '')) + k.dataset.k).replace(/^0+/, '').slice(0, 8);
+        fresh = false; c = parseInt(s || '0', 10); sfx('tap'); paint(true);
+      } else if (add) { c += +add.dataset.add; fresh = false; sfx('tap'); paint(true); }
+      else if (p) {
+        if (p.dataset.p === 'clear') { c = 0; fresh = false; sfx('tap'); paint(true); }
+        else if (p.dataset.p === 'done') { sfx('pop'); end(c); }
+        else end(null);
+      }
+    };
+  });
+}
+/* a tappable amount that opens the amount pad */
+function amtField(c, id = '', ph = '$0', cls = 'amtfield') { return `<button type="button" class="${cls}${c ? '' : ' empty'}"${id ? ` id="${id}"` : ''} data-c="${c || 0}" data-ph="${esc(ph)}">${c ? fmt(c) : esc(ph)}</button>`; }
+function setAmt(b, c) { if (!b) return; b.dataset.c = c || 0; b.textContent = c ? fmt(c) : b.dataset.ph; b.classList.toggle('empty', !c); }
+const amtOf = b => (b && +b.dataset.c) || 0;
+function pickAmt(b, title, hint) { return amountPad({title, value:amtOf(b), hint}).then(v => { if (v != null) { setAmt(b, v); if (!calm()) cls(b, 'wiggle', 500); } return v; }); }
+
+/* plus/minus buttons: tap for one step, hold to keep going faster */
+let holdStop = null;
+['pointerup', 'pointercancel'].forEach(t => document.addEventListener(t, () => { if (holdStop) holdStop(); }));
+function holdRepeat(root, onStep) {
+  let timer = null, n = 0, lastDown = 0;
+  const stop = () => { clearTimeout(timer); timer = null; holdStop = null; };
+  const tick = b => { if (!b.isConnected || n > 300) return stop(); n++; onStep(b, +b.dataset.d * (n > 24 ? 5 : n > 10 ? 2 : 1)); timer = setTimeout(() => tick(b), n > 10 ? 70 : 115); };
+  root.addEventListener('pointerdown', ev => {
+    const b = ev.target.closest('[data-d]'); if (!b || (ev.pointerType === 'mouse' && ev.button !== 0)) return;
+    ev.preventDefault(); stop(); lastDown = Date.now(); n = 0; holdStop = stop;
+    onStep(b, +b.dataset.d); timer = setTimeout(() => tick(b), 420);
+  });
+  root.addEventListener('click', ev => { const b = ev.target.closest('[data-d]'); if (!b || Date.now() - lastDown < 1500) return; onStep(b, +b.dataset.d); });
+  root.addEventListener('contextmenu', ev => { if (ev.target.closest('[data-d]')) ev.preventDefault(); });
+}
+function stepperHTML(c, ph = '$0') { return `<div class="stepper"><button type="button" data-d="-500" aria-label="Less">−</button>${amtField(c, '', ph, 'amtbox')}<button type="button" data-d="500" aria-label="More">+</button></div>`; }
 
 /* ---------------- busy guard for animations ---------------- */
 let busy = false;
@@ -462,24 +535,62 @@ function spendFlow(id) {
     $('#kSub', sh).textContent = c ? (left >= 0 ? `${fmt(left)} left in ${name}` : `That's ${fmt(-left)} more than ${name} has`) : `${name} has ${fmt(bal(id))}`;
     $('#kGo', sh).disabled = !c; $('#kCover', sh).innerHTML = '';
   });
-  $('#kGo', sh).addEventListener('click', () => {
-    const note = $('#kNote', sh).value.trim(), have = bal(id);
-    if (amt <= have) { closeSheet().then(() => run(async () => { doSpend(id, amt, note); await animateSpend(id, amt); })); return; }
-    // not enough: offer to cover the gap from another envelope, like grabbing cash from another envelope
-    sfx('error'); cls($('#kAmt', sh), 'shake', 500);
-    const gap = amt - Math.max(have, 0);
-    const opts = [...(id !== 'loose' && S.cash >= gap ? [{id:'loose', b:S.cash}] : []), ...S.envelopes.filter(e => e.id !== id && e.bal >= gap).map(e => ({id:e.id, b:e.bal}))];
-    $('#kCover', sh).innerHTML = `<div class="warn">${esc(name)} only has ${fmt(have)}. Grab the other ${fmt(gap)} from:</div>
-      <div class="cover">${opts.map(o => `<button class="opt" data-from="${o.id}">${emojiOf(o.id)} ${esc(nameOf(o.id))}<span>${fmt(o.b)}</span></button>`).join('') || '<div class="note">No envelope has enough to cover it.</div>'}</div>
-      <button class="link red" data-force="1">Spend anyway (${esc(name)} goes below zero)</button>`;
-    $('#kCover', sh).scrollIntoView({behavior:'smooth', block:'center'});
-    $('#kCover', sh).onclick = ev => {
-      const o = ev.target.closest('[data-from]'), f = ev.target.closest('[data-force]');
-      if (o) { const src = o.dataset.from; closeSheet().then(() => run(async () => { doMove(src, id, gap, 'Covered a purchase'); await animateMove(src, id, gap); doSpend(id, amt, note); await animateSpend(id, amt); })); }
-      else if (f) closeSheet().then(() => run(async () => { doSpend(id, amt, note); await animateSpend(id, amt); }));
-    };
-  });
+  $('#kGo', sh).addEventListener('click', () => trySpend(sh, id, amt, $('#kNote', sh).value.trim()));
   return k;
+}
+/* spend, or if the envelope is short, offer to grab the gap from another one (like the cash envelopes) */
+function trySpend(sh, id, amt, note) {
+  const name = nameOf(id), have = bal(id);
+  if (amt <= have) { closeSheet().then(() => run(async () => { doSpend(id, amt, note); await animateSpend(id, amt); })); return; }
+  sfx('error'); cls($('#kAmt', sh), 'shake', 500);
+  const gap = amt - Math.max(have, 0);
+  const opts = [...(id !== 'loose' && S.cash >= gap ? [{id:'loose', b:S.cash}] : []), ...S.envelopes.filter(e => e.id !== id && e.bal >= gap).map(e => ({id:e.id, b:e.bal}))];
+  $('#kCover', sh).innerHTML = `<div class="warn">${esc(name)} only has ${fmt(have)}. Grab the other ${fmt(gap)} from:</div>
+    <div class="cover">${opts.map(o => `<button class="opt" data-from="${o.id}">${emojiOf(o.id)} ${esc(nameOf(o.id))}<span>${fmt(o.b)}</span></button>`).join('') || '<div class="note">No envelope has enough to cover it.</div>'}</div>
+    <button class="link red" data-force="1">Spend anyway (${esc(name)} goes below zero)</button>`;
+  $('#kCover', sh).scrollIntoView({behavior:'smooth', block:'center'});
+  $('#kCover', sh).onclick = ev => {
+    const o = ev.target.closest('[data-from]'), f = ev.target.closest('[data-force]');
+    if (o) { const src = o.dataset.from; closeSheet().then(() => run(async () => { doMove(src, id, gap, 'Covered a purchase'); await animateMove(src, id, gap); doSpend(id, amt, note); await animateSpend(id, amt); })); }
+    else if (f) closeSheet().then(() => run(async () => { doSpend(id, amt, note); await animateSpend(id, amt); }));
+  };
+}
+
+/* ---------------- quick sheet: one tap on an envelope ---------------- */
+function quickFlow(id) {
+  if (busy) return;
+  const e = env(id); if (!e) return;
+  let amt = 0, src = S.cash > 0 ? 'loose' : 'new';
+  const sh = openSheet(`<h2>${e.emoji} ${esc(e.name)}</h2>
+    <div class="bigamt" id="kAmt">$0.00</div><div class="sub" id="kSub"></div>
+    ${keypadHTML()}${quickHTML([500, 1000, 2000, 5000])}
+    <div class="qgo"><button class="btn red" id="qSpend" disabled>🛍️ Spend</button><button class="btn" id="qAdd" disabled>💵 Add</button></div>
+    ${S.cash > 0 ? `<div class="qsrc"><span>Add from</span><div class="seg" id="qSrc"><button data-s="loose">Loose cash</button><button data-s="new">New money</button></div></div>` : ''}
+    <div class="sub qnote" id="qSrcNote"></div>
+    <label class="field"><span>Note (optional)</span><input id="kNote" maxlength="60" placeholder="Walmart, gas station, tips…" autocomplete="off"></label>
+    <div id="kCover"></div>
+    <button class="link" id="qMore">Move, edit or see history for ${esc(e.name)} ›</button>`);
+  const upd = () => {
+    const b = bal(id);
+    $$('#qSrc button', sh).forEach(x => x.classList.toggle('on', x.dataset.s === src));
+    $('#kAmt', sh).classList.remove('over');
+    $('#kSub', sh).textContent = !amt ? `${e.name} has ${fmt(b)}` : (b - amt >= 0 ? `Spend leaves ${fmt(b - amt)} · Add makes ${fmt(b + amt)}` : `Add makes ${fmt(b + amt)} · Spend is ${fmt(amt - b)} more than it has`);
+    const fromLoose = src === 'loose' ? Math.min(S.cash, amt) : 0;
+    $('#qSrcNote', sh).textContent = !amt ? '' : src === 'new' ? 'Add counts as new money coming in' : fromLoose < amt ? `Add uses all ${fmt(S.cash)} of loose cash, and ${fmt(amt - fromLoose)} counts as new money` : `Add takes it from loose cash (${fmt(S.cash)} there)`;
+    $('#qSpend', sh).disabled = $('#qAdd', sh).disabled = !amt;
+    $('#kCover', sh).innerHTML = '';
+  };
+  $('#qSrc', sh)?.addEventListener('click', ev => { const b = ev.target.closest('button'); if (b) { src = b.dataset.s; sfx('tap'); upd(); } });
+  bindKeypad(sh, (c, pop) => { amt = c; setBig($('#kAmt', sh), c, pop); upd(); });
+  $('#qSpend', sh).addEventListener('click', () => trySpend(sh, id, amt, $('#kNote', sh).value.trim()));
+  $('#qAdd', sh).addEventListener('click', () => {
+    const note = $('#kNote', sh).value.trim(), fromLoose = src === 'loose' ? Math.min(S.cash, amt) : 0, extra = amt - fromLoose;
+    closeSheet().then(() => run(async () => {
+      if (fromLoose > 0) { doMove('loose', id, fromLoose, note); await animateMove('loose', id, fromLoose); }
+      if (extra > 0) { doIncome(id, extra, note); await animateIncome(id, extra); }
+    }));
+  });
+  $('#qMore', sh).addEventListener('click', () => openAccount(id));
 }
 
 /* ---------------- add ---------------- */
@@ -545,19 +656,20 @@ function editEnv(id) {
   const sh = openSheet(`<h2>${e ? 'Edit envelope' : 'New envelope'}</h2>
     <div class="big-env" style="width:170px;margin-top:70px"><div class="env" id="pv" style="--c:${d.color}"><div class="cash">${cashHTML(1)}</div><div class="pocket"></div><div class="flap"></div><div class="stamp">${d.emoji}</div></div></div>
     <label class="field"><span>Name</span><input id="eName" maxlength="40" value="${esc(d.name)}" placeholder="Groceries" autocomplete="off"></label>
-    <label class="field"><span>Goes in each payday</span><input id="ePlan" inputmode="decimal" value="${d.plan ? plain(d.plan) : ''}" placeholder="$0"></label>
+    <div class="field"><span>Goes in each payday</span>${amtField(d.plan, 'ePlan', 'Tap to set an amount')}</div>
     <h3>Sticker</h3><div class="emojis" id="eEmo">${EMOJIS.map(x => `<button type="button" class="${x === d.emoji ? 'on' : ''}">${x}</button>`).join('')}</div>
     <h3>Color</h3><div class="colors" id="eCol">${COLORS.map(c => `<button type="button" style="--c:${c}" data-c="${c}" class="${c === d.color ? 'on' : ''}"></button>`).join('')}</div>
     <button class="btn" id="eSave">${e ? 'Save' : 'Make envelope'}</button>
     ${e ? `<button class="link red" id="eDel">Delete this envelope</button>` : ''}`);
   const pv = $('#pv', sh);
   setTimeout(() => { pv.classList.add('open'); sfx('flap'); }, 250);
+  $('#ePlan', sh).addEventListener('click', () => pickAmt($('#ePlan', sh), 'Goes in each payday', `Every ${S.period === 'monthly' ? 'month' : 'payday'}, this much goes in`));
   $('#eEmo', sh).addEventListener('click', ev => { const b = ev.target.closest('button'); if (!b) return; d.emoji = b.textContent; $$('#eEmo button', sh).forEach(x => x.classList.toggle('on', x === b)); $('.stamp', pv).textContent = d.emoji; cls(pv, 'wiggle'); sfx('pop'); });
   $('#eCol', sh).addEventListener('click', ev => { const b = ev.target.closest('button'); if (!b) return; d.color = b.dataset.c; $$('#eCol button', sh).forEach(x => x.classList.toggle('on', x === b)); pv.style.setProperty('--c', d.color); cls(pv, 'wiggle'); sfx('pop'); });
   $('#eSave', sh).addEventListener('click', () => {
     const name = $('#eName', sh).value.trim();
     if (!name) { cls($('#eName', sh), 'shake', 500); sfx('error'); $('#eName', sh).focus(); return; }
-    const plan = parseMoney($('#ePlan', sh).value);
+    const plan = amtOf($('#ePlan', sh));
     if (e) { Object.assign(e, {name, emoji:d.emoji, color:d.color, plan, updatedAt:Date.now()}); save(); closeSheet().then(() => { renderAll(); const el = envEl(e.id); cls(el, 'wiggle'); }); }
     else {
       const n = {id:uid(), name, emoji:d.emoji, color:d.color, plan, bal:0, createdAt:Date.now(), updatedAt:Date.now()};
@@ -603,12 +715,12 @@ function splitStep(total, note) {
     <div class="chips" id="pQuick"><button class="chip" data-q="plan">✨ Fill to plan</button><button class="chip" data-q="even">⚖️ Split evenly</button><button class="chip" data-q="clear">🧹 Clear</button></div>
     <div class="split" id="pList">${S.envelopes.map(e => `<div class="srow" data-id="${e.id}"><div class="se" style="--c:${e.color}">${e.emoji}</div>
       <div class="sn">${esc(e.name)}<small>${e.plan ? 'Plan ' + fmt(e.plan) : 'No plan'} · has ${fmt(e.bal)}</small></div>
-      <div class="stepper"><button type="button" data-d="-500">−</button><input inputmode="decimal" value=""><button type="button" data-d="500">+</button></div></div>`).join('')}</div>
+      ${stepperHTML(0)}</div>`).join('')}</div>
     <div class="leftover"><div class="lo" id="pLo"><span>Goes to loose cash</span><b>$0.00</b></div>
     <button class="btn gold" id="pGo">Stuff the envelopes! ✉️</button></div>`);
   const used = () => Object.values(alloc).reduce((a, b) => a + b, 0);
   const paint = (skipId) => {
-    $$('#pList .srow', sh).forEach(r => { if (r.dataset.id !== skipId) $('input', r).value = alloc[r.dataset.id] ? plain(alloc[r.dataset.id]) : ''; });
+    $$('#pList .srow', sh).forEach(r => setAmt($('.amtbox', r), alloc[r.dataset.id] || 0));
     const left = total - used(), lo = $('#pLo', sh);
     lo.classList.toggle('neg', left < 0);
     lo.innerHTML = left < 0 ? `<span>That's more than you got</span><b>${fmt(left)}</b>` : `<span>${left ? 'Goes to loose cash' : 'Every dollar has a job 🙌'}</span><b>${fmt(left)}</b>`;
@@ -622,12 +734,12 @@ function splitStep(total, note) {
     paint();
     if (!calm()) $$('#pList .srow', sh).forEach((r, i) => r.animate([{transform:'translateX(0)'}, {transform:'translateX(8px)'}, {transform:'translateX(0)'}], {duration:250, delay:i * 40}));
   });
+  holdRepeat($('#pList', sh), (b, d) => { const id = b.closest('.srow').dataset.id; alloc[id] = Math.max(0, (alloc[id] || 0) + d); sfx('tap'); paint(); });
   $('#pList', sh).addEventListener('click', ev => {
-    const b = ev.target.closest('[data-d]'); if (!b) return;
-    const id = b.closest('.srow').dataset.id; alloc[id] = Math.max(0, (alloc[id] || 0) + (+b.dataset.d)); sfx('tap'); paint();
+    const b = ev.target.closest('.amtbox'); if (!b) return;
+    const id = b.closest('.srow').dataset.id, others = used() - (alloc[id] || 0);
+    amountPad({title:`${emojiOf(id)} ${nameOf(id)}`, value:alloc[id] || 0, hint:`${fmt(Math.max(0, total - others))} is still free`}).then(v => { if (v == null) return; alloc[id] = v; paint(); if (!calm()) cls(b, 'wiggle', 500); });
   });
-  $('#pList', sh).addEventListener('input', ev => { const r = ev.target.closest('.srow'); if (!r) return; alloc[r.dataset.id] = parseMoney(ev.target.value); paint(r.dataset.id); });
-  $('#pList', sh).addEventListener('focusout', () => paint());
   paint();
   $('#pGo', sh).addEventListener('click', () => {
     if (total - used() < 0) return;
@@ -781,10 +893,11 @@ function nameSheet() {
 function periodSheet() {
   let p = S.period;
   const sh = openSheet(`<h2>Paydays</h2><div class="seg wrap" id="pp">${Object.entries(PERIODS).map(([k, v]) => `<button data-p="${k}" class="${k === p ? 'on' : ''}">${v}</button>`).join('')}</div>
-    <label class="field"><span>Usual paycheck (fills in on Payday)</span><input id="up" inputmode="decimal" value="${S.usualPay ? plain(S.usualPay) : ''}" placeholder="$0"></label>
+    <div class="field"><span>Usual paycheck (fills in on Payday)</span>${amtField(S.usualPay, 'up', 'Tap to set an amount')}</div>
     <div class="note">Each envelope's amount is per payday.</div><button class="btn" id="pGo2">Save</button>`);
   $('#pp', sh).addEventListener('click', ev => { const b = ev.target.closest('button'); if (!b) return; p = b.dataset.p; $$('#pp button', sh).forEach(x => x.classList.toggle('on', x === b)); sfx('tap'); });
-  $('#pGo2', sh).addEventListener('click', () => { S.period = p; S.usualPay = parseMoney($('#up', sh).value); save(); closeSheet().then(renderAll); });
+  $('#up', sh).addEventListener('click', () => pickAmt($('#up', sh), 'Usual paycheck'));
+  $('#pGo2', sh).addEventListener('click', () => { S.period = p; S.usualPay = amtOf($('#up', sh)); save(); closeSheet().then(renderAll); });
 }
 function manageEnvs() {
   const draw = () => `<h2>Envelopes</h2><div id="mList">${S.envelopes.map((e, i) => `<div class="erow" data-id="${e.id}"><div class="se" style="--c:${e.color}">${e.emoji}</div><div class="en">${esc(e.name)}<div class="note" style="margin:0">${fmt(e.plan)} a payday</div></div>
@@ -940,7 +1053,7 @@ function startWelcome() {
         <label class="field"><span>Your name (optional)</span><input id="wName" maxlength="30" value="${esc(d.name)}" autocomplete="off"></label>
         <h1 style="font-size:24px;margin-top:22px">How often do you get paid?</h1>
         <div class="seg wrap" id="wPer">${Object.entries(PERIODS).map(([k, v]) => `<button data-p="${k}" class="${k === d.period ? 'on' : ''}">${v}</button>`).join('')}</div>
-        <label class="field" style="margin-top:14px"><span>About how much is a paycheck? (optional, just a guess is fine)</span><input id="wPay" inputmode="decimal" value="${d.usualPay ? plain(d.usualPay) : ''}" placeholder="$0"></label>
+        <div class="field" style="margin-top:14px"><span>About how much is a paycheck? (optional, just a guess is fine)</span>${amtField(d.usualPay, 'wPay', 'Tap to set an amount')}</div>
         <button class="btn gold" data-go="2">Next 👉</button></div>`;
     } else if (step === 2) {
       W.innerHTML = `<div class="wstep">${dots(1)}<h1>Pick your envelopes</h1><p>Tap to pick. You can add, rename or delete them any time.</p>
@@ -951,10 +1064,11 @@ function startWelcome() {
       const on = picks.filter(p => p.on);
       W.innerHTML = `<div class="wstep">${dots(2)}<h1>How much goes in each one per payday?</h1><p>Make your best guess. These are just plans, and you can change them later.</p>
         <div class="split" id="wSplit">${on.map(p => `<div class="srow" data-n="${esc(p.name)}"><div class="se" style="--c:${COLORS[picks.indexOf(p) % COLORS.length]}">${p.emoji}</div><div class="sn">${esc(p.name)}</div>
-          <div class="stepper"><button type="button" data-d="-500">−</button><input inputmode="decimal" value="${p.plan ? plain(p.plan) : ''}"><button type="button" data-d="500">+</button></div></div>`).join('')}</div>
+          ${stepperHTML(p.plan)}</div>`).join('')}</div>
         <div class="card" style="margin-top:14px" id="wTot"></div>
         <button class="btn gold" data-go="4">Make my envelopes ✉️</button><button class="link" data-go="2">Back</button></div>`;
       paintTot();
+      holdRepeat($('#wSplit'), (b, dd) => { const r = b.closest('.srow'), p = picks.find(x => x.name === r.dataset.n); p.plan = Math.max(0, p.plan + dd); setAmt($('.amtbox', r), p.plan); sfx('tap'); paintTot(); });
     } else {
       W.innerHTML = `<div class="wstep" style="text-align:center">${dots(3)}${hero}<h1>You're all set${d.name ? ', ' + esc(d.name) : ''}! 🎉</h1>
         <p>When money comes in, tap the big gold <b>Payday!</b> button and watch it fly into your envelopes. When you buy something, tap the envelope and spend from it.</p>
@@ -970,15 +1084,18 @@ function startWelcome() {
   W.onclick = ev => {
     const go = ev.target.closest('[data-go]');
     if (ev.target.closest('[data-a="restore"]')) { $('#wFile').click(); return; }
-    if (step === 1) { d.name = $('#wName')?.value.trim() ?? d.name; d.usualPay = parseMoney($('#wPay')?.value); const p = ev.target.closest('[data-p]'); if (p) { d.period = p.dataset.p; $$('#wPer button').forEach(b => b.classList.toggle('on', b === p)); sfx('tap'); } }
+    if (step === 1) {
+      d.name = $('#wName')?.value.trim() ?? d.name;
+      if (ev.target.closest('#wPay')) { pickAmt($('#wPay'), 'About how much is a paycheck?').then(v => { if (v != null) d.usualPay = v; }); return; }
+      const p = ev.target.closest('[data-p]'); if (p) { d.period = p.dataset.p; $$('#wPer button').forEach(b => b.classList.toggle('on', b === p)); sfx('tap'); } }
     if (step === 2) {
       const c = ev.target.closest('[data-i]'); if (c) { const p = picks[+c.dataset.i]; p.on = !p.on; c.classList.toggle('on', p.on); sfx(p.on ? 'pop' : 'tap'); if (!calm()) cls(c, 'wiggle', 500); }
       if (ev.target.closest('#wAdd')) { const v = $('#wNew').value.trim(); if (v) { picks.push({name:v, emoji:EMOJIS[(picks.length * 7) % EMOJIS.length], plan:0, on:true}); sfx('pop'); draw(); $('#wNew')?.focus(); } }
       if (go && +go.dataset.go === 3 && !picks.some(p => p.on)) { toast('Pick at least one envelope'); sfx('error'); return; }
     }
     if (step === 3) {
-      const b = ev.target.closest('[data-d]');
-      if (b) { const r = b.closest('.srow'), p = picks.find(x => x.name === r.dataset.n); p.plan = Math.max(0, p.plan + (+b.dataset.d)); $('input', r).value = p.plan ? plain(p.plan) : ''; sfx('tap'); paintTot(); }
+      const b = ev.target.closest('.amtbox');
+      if (b) { const r = b.closest('.srow'), p = picks.find(x => x.name === r.dataset.n); amountPad({title:`${p.emoji} ${p.name}`, value:p.plan, hint:'Goes in each payday'}).then(v => { if (v == null) return; p.plan = v; setAmt(b, v); paintTot(); }); return; }
     }
     if (ev.target.closest('#wDone')) { finish(); return; }
     if (go) {
@@ -986,10 +1103,6 @@ function startWelcome() {
       if (step === 3 && n === 4) build();
       sfx('pop'); step = n; draw(); W.scrollTo(0, 0);
     }
-  };
-  W.oninput = ev => {
-    if (step === 3) { const r = ev.target.closest('.srow'); if (r) { const p = picks.find(x => x.name === r.dataset.n); p.plan = parseMoney(ev.target.value); paintTot(); } }
-    if (step === 1 && ev.target.id === 'wPay') d.usualPay = parseMoney(ev.target.value);
   };
   W.onchange = ev => { if (ev.target.id === 'wFile' && ev.target.files[0]) readBackup(ev.target.files[0]).finally(() => { ev.target.value = ''; }); };
   W.onkeydown = ev => { if (ev.key === 'Enter' && ev.target.id === 'wNew') { ev.preventDefault(); $('#wAdd').click(); } };
@@ -1011,13 +1124,158 @@ function startWelcome() {
 $('#tabs').addEventListener('click', ev => { const b = ev.target.closest('button'); if (b) setView(b.dataset.view); });
 $('#paydayBtn').addEventListener('click', () => paydayFlow());
 $('#addEnvBtn').addEventListener('click', () => editEnv(null));
-$('#looseBtn').addEventListener('click', () => openAccount('loose'));
+$('#looseBtn').addEventListener('click', () => { if (Date.now() < skipClickUntil) return; openAccount('loose'); });
 $('#envGrid').addEventListener('click', ev => {
   if (ev.target.closest('[data-a="hidetip"]')) { S.settings.hideTip = true; save(); renderGrid(); return; }
-  const el = ev.target.closest('.env'); if (!el || busy) return;
+  const el = ev.target.closest('.env'); if (!el || busy || Date.now() < skipClickUntil) return;
   el.classList.add('open'); sfx('flap');
-  setTimeout(() => { el.classList.remove('open'); openAccount(el.dataset.id); }, calm() ? 0 : 230);
+  setTimeout(() => { el.classList.remove('open'); quickFlow(el.dataset.id); }, calm() ? 0 : 230);
 });
+
+/* press and hold an envelope: money pours in, faster the longer you hold */
+let hold = null, skipClickUntil = 0;
+const pourStep = n => n < 5 ? 100 : n < 12 ? 500 : n < 20 ? 1000 : n < 30 ? 2500 : 5000;
+$('#envGrid').addEventListener('pointerdown', ev => {
+  const el = ev.target.closest('.env');
+  if (!el || busy || sheetOpen || hold || (ev.pointerType === 'mouse' && ev.button !== 0)) return;
+  hold = {el, id:el.dataset.id, x:ev.clientX, y:ev.clientY, pid:ev.pointerId, pouring:false, total:0, n:0};
+  hold.timer = setTimeout(startPour, 380);
+});
+$('#envGrid').addEventListener('pointermove', ev => {
+  if (!hold || hold.pouring || ev.pointerId !== hold.pid) return;
+  if (Math.hypot(ev.clientX - hold.x, ev.clientY - hold.y) > 10) { clearTimeout(hold.timer); hold = null; }
+});
+['pointerup', 'pointercancel'].forEach(t => document.addEventListener(t, ev => {
+  if (!hold || ev.pointerId !== hold.pid) return;
+  if (hold.pouring) finishPour(); else { clearTimeout(hold.timer); hold = null; }
+}));
+document.addEventListener('touchmove', ev => { if (hold && hold.pouring) ev.preventDefault(); }, {passive:false});
+$('#envGrid').addEventListener('contextmenu', ev => { if (ev.target.closest('.env')) ev.preventDefault(); });
+function startPour() {
+  const h = hold; if (!h) return;
+  const e = env(h.id);
+  if (!e || busy || sheetOpen || locked) { hold = null; return; }
+  busy = true; h.pouring = true; h.base = e.bal; h.loose = S.cash;
+  h.el.classList.add('open', 'pouring'); sfx('flap');
+  try { navigator.vibrate && navigator.vibrate(12); } catch (x) {}
+  h.bubble = document.createElement('div'); h.bubble.className = 'pour-bubble'; fx().appendChild(h.bubble);
+  const r = h.el.getBoundingClientRect();
+  h.bubble.style.left = clamp(r.left + r.width / 2, 90, innerWidth - 90) + 'px'; h.bubble.style.top = Math.max(r.top - 34, 70) + 'px';
+  pourTick();
+}
+function pourTick() {
+  const h = hold; if (!h || !h.pouring) return;
+  const step = pourStep(h.n), usingLoose = h.total < h.loose;
+  h.total += step; h.n++;
+  const fromLoose = Math.min(h.loose, h.total), e = env(h.id);
+  $('.amt', h.el).textContent = fmt(h.base + h.total);
+  if (e && e.plan > 0) $('.bar i', h.el).style.width = clamp((h.base + h.total) / e.plan, 0, 1) * 100 + '%';
+  if (h.loose > 0) $('#looseVal').textContent = fmt(h.loose - fromLoose);
+  h.bubble.innerHTML = `+${fmt(h.total)}<small>${fromLoose >= h.total ? 'from loose cash' : fromLoose > 0 ? `${fmt(fromLoose)} loose + ${fmt(h.total - fromLoose)} new` : 'new money'}</small>`;
+  if (!calm()) h.bubble.animate([{transform:'translate(-50%,-50%) scale(1.15)'}, {transform:'translate(-50%,-50%) scale(1)'}], {duration:140});
+  sfxTick(h.n);
+  const to = center(h.el);
+  fly(usingLoose ? center($('#looseBtn')) : {x:to.x + (Math.random() - .5) * 60, y:innerHeight + 20}, to, {dur:450});
+  if (h.n % 4 === 0 && !calm()) cls(h.el, 'bump', 300);
+  if (h.total >= 99999900) return finishPour();
+  h.t = setTimeout(pourTick, h.n < 5 ? 180 : h.n < 12 ? 130 : 100);
+}
+function finishPour() {
+  const h = hold; hold = null; if (!h) return;
+  clearTimeout(h.t); skipClickUntil = Date.now() + 700;
+  const amt = h.total, fromLoose = Math.min(h.loose, amt, S.cash), extra = amt - fromLoose, txs = [];
+  if (fromLoose > 0) txs.push(doMove('loose', h.id, fromLoose, 'Quick add'));
+  if (extra > 0) txs.push(doIncome(h.id, extra, 'Quick add'));
+  const a = $('.amt', h.el); shown.set(a, bal(h.id)); a.dataset.v = bal(h.id); shown.set($('#looseVal'), S.cash);
+  renderHeader(); refreshEnv(h.id);
+  h.el.classList.remove('pouring'); sfx('chaching');
+  if (!calm()) { popText(center(h.el), '+' + fmt(amt), 'in'); cls(h.el, 'wiggle', 600); }
+  const b = h.bubble; if (calm()) b.remove(); else b.animate([{opacity:1, transform:'translate(-50%,-50%)'}, {opacity:0, transform:'translate(-50%,-120%)'}], {duration:500, delay:250, fill:'both'}).finished.then(() => b.remove(), () => b.remove());
+  setTimeout(() => { h.el.classList.remove('open'); busy = false; maybeReload(); }, calm() ? 0 : 380);
+  toast(`Added ${fmt(amt)} to ${nameOf(h.id)}`, 5000, {label:'Undo', fn:() => {
+    if (busy) return;
+    txs.slice().reverse().forEach(t => undoTx(t)); renderHeader(); refreshEnv(h.id); sfx('swish'); toast('Took it back ↩️');
+  }});
+}
+
+/* drag the loose cash pile onto an envelope */
+let drag = null;
+$('#looseBtn').addEventListener('pointerdown', ev => {
+  if (busy || sheetOpen || locked || padOpen || drag || view !== 'env' || (ev.pointerType === 'mouse' && ev.button !== 0)) return;
+  drag = {x:ev.clientX, y:ev.clientY, cx:ev.clientX, cy:ev.clientY, pid:ev.pointerId, on:false, over:null};
+});
+$('#looseBtn').addEventListener('contextmenu', ev => ev.preventDefault());
+document.addEventListener('pointermove', ev => {
+  if (!drag || ev.pointerId !== drag.pid) return;
+  drag.cx = ev.clientX; drag.cy = ev.clientY;
+  if (!drag.on) { if (Math.hypot(drag.cx - drag.x, drag.cy - drag.y) < 8) return; startDrag(); if (!drag) return; }
+  moveDrag();
+});
+['pointerup', 'pointercancel'].forEach(t => document.addEventListener(t, ev => { if (drag && ev.pointerId === drag.pid) endDrag(t === 'pointercancel'); }));
+document.addEventListener('touchmove', ev => { if (drag && drag.on) ev.preventDefault(); }, {passive:false});
+function startDrag() {
+  skipClickUntil = Date.now() + 100000;
+  if (S.cash <= 0) { drag = null; skipClickUntil = Date.now() + 700; cls($('#looseBtn'), 'shake', 500); sfx('error'); toast('Loose cash is empty right now'); return; }
+  drag.on = true; busy = true;
+  const w = document.createElement('div'); w.className = 'drag-wad';
+  w.innerHTML = `<div class="wb"></div><div class="wb"></div><div class="wb"></div><span>${fmt(S.cash)}</span>`;
+  fx().appendChild(w); drag.wad = w;
+  $('#looseBtn').classList.add('lifting'); sfx('swish');
+  try { navigator.vibrate && navigator.vibrate(10); } catch (x) {}
+  const loop = () => {
+    if (!drag || !drag.on) return;
+    const edge = 120, bottom = innerHeight - 150;
+    let dy = 0;
+    if (drag.cy > bottom) dy = Math.min(18, (drag.cy - bottom) / 4);
+    else if (drag.cy < edge && window.scrollY > 0) dy = -Math.min(18, (edge - drag.cy) / 4);
+    if (dy) { window.scrollBy(0, dy); findTarget(); }
+    drag.raf = requestAnimationFrame(loop);
+  };
+  drag.raf = requestAnimationFrame(loop);
+}
+function findTarget() {
+  const hit = document.elementFromPoint ? document.elementFromPoint(drag.cx, drag.cy) : null;
+  const t = hit && hit.closest ? hit.closest('#envGrid .env') : null;
+  if (t === drag.over) return;
+  if (drag.over) drag.over.classList.remove('drop-target', 'open');
+  drag.over = t;
+  drag.wad.classList.toggle('over', !!t);
+  if (t) { t.classList.add('drop-target', 'open'); sfx('flap'); try { navigator.vibrate && navigator.vibrate(8); } catch (x) {} }
+}
+function moveDrag() {
+  drag.wad.style.transform = `translate(${drag.cx}px,${drag.cy}px)`;
+  findTarget();
+}
+function endDrag(cancelled) {
+  const d = drag; drag = null; if (!d) return;
+  if (!d.on) return;
+  cancelAnimationFrame(d.raf); skipClickUntil = Date.now() + 700;
+  $('#looseBtn').classList.remove('lifting');
+  const t = cancelled ? null : d.over, w = d.wad;
+  if (!t) {
+    if (d.over) d.over.classList.remove('drop-target', 'open');
+    const home = center($('#looseBtn'));
+    (calm() ? Promise.resolve() : w.animate([{transform:`translate(${d.cx}px,${d.cy}px)`}, {transform:`translate(${home.x}px,${home.y}px) scale(.4)`, opacity:.3}], {duration:320, easing:'ease-in', fill:'both'}).finished)
+      .then(() => w.remove(), () => w.remove());
+    sfx('tap'); busy = false; maybeReload(); return;
+  }
+  const id = t.dataset.id, e = env(id), c = center(t);
+  (calm() ? Promise.resolve() : w.animate([{transform:`translate(${d.cx}px,${d.cy}px)`}, {transform:`translate(${c.x}px,${c.y}px) scale(.3)`, opacity:0}], {duration:260, easing:'ease-in', fill:'both'}).finished)
+    .then(() => w.remove(), () => w.remove());
+  sfx('coin'); cls(t, 'wiggle', 600);
+  const cash = S.cash, need = e && e.plan > e.bal ? Math.min(e.plan - e.bal, cash) : 0;
+  const presets = [{label:`All ${fmt(cash)}`, value:cash}, ...(need > 0 && need < cash ? [{label:`Fill to plan ${fmt(need)}`, value:need}] : [])];
+  busy = false;
+  amountPad({title:`Loose cash into ${e ? e.emoji + ' ' + e.name : 'envelope'}`, value:need || cash, hint:`Loose cash has ${fmt(cash)}`, presets, max:cash}).then(v => {
+    t.classList.remove('drop-target', 'open');
+    if (!v || !env(id)) { maybeReload(); return; }
+    run(async () => {
+      const tx = doMove('loose', id, v, '');
+      await animateMove('loose', id, v);
+      toast(`Moved ${fmt(v)} into ${nameOf(id)}`, 5000, {label:'Undo', fn:() => { if (busy) return; if (undoTx(tx)) { renderHeader(); refreshEnv(id); sfx('swish'); toast('Took it back ↩️'); } }});
+    });
+  });
+}
 
 /* ---------------- updates (service worker) ---------------- */
 let swReg = null, pendingReload = false, reloading = false;
