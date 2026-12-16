@@ -7,7 +7,7 @@ A fun, animated envelope budget app for my phone, inspired by the cash envelope 
 - Every number lives only on the phone, in the browser's own storage. Nothing is sent anywhere, and there are no accounts or bank links.
 - The bank balance is typed in by hand or read from a bank activity file on the phone itself. The file is never uploaded, and account, card and routing numbers are never kept.
 - This repository is public, but it only holds the app's code. Nobody who reads it can see anyone's envelopes.
-- An optional 4-digit passcode keeps other people's eyes off the app. It is a lock screen, not encryption.
+- A 4-digit passcode keeps other people's eyes off the app. The main screen offers it until it's on, and it sits at the top of More. It is a lock screen, not encryption, and Face ID isn't available to web apps.
 - Backup files (More > Save a backup file) hold your envelopes, bank balance and imported bank activity in plain text, so keep them somewhere private.
 
 ## What it does
