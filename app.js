@@ -2,7 +2,7 @@
    Nothing here talks to a server. All numbers are saved in this browser's own storage. */
 (() => {
 'use strict';
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 const STORE_KEY = 'envelopes-state';
 const DB_NAME = 'envelopes-app';
 
