@@ -16,10 +16,12 @@ body{
     repeating-linear-gradient(45deg, rgba(255,255,255,.025) 0 2px, transparent 2px 14px),
     linear-gradient(180deg,var(--bg2),var(--bg1) 70%);
   background-attachment:fixed;
-  -webkit-user-select:none;user-select:none;touch-action:manipulation;
+  touch-action:manipulation;
 }
 button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;touch-action:manipulation}
-input,select,textarea{font:inherit;-webkit-user-select:text;user-select:text}
+input,select,textarea{font:inherit;-webkit-user-select:auto;user-select:auto;-webkit-touch-callout:default}
+/* no text selecting, copy bubbles or magnifier on things you tap and hold. Kept off the parents of text boxes, because that breaks the cursor on iPhone */
+button,.env,.tabs,.top,.grab,.bigamt,.keypad,.detail-amt,.detail-name,.detail-sub,.sub,.tx,.hello,.chips,.stepper,.welcome h1,.sheet h2,.sheet h3,.pad-card h2,.toast,.grid-hint,.empty-state{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 .hidden{display:none!important}
 
 /* ---------- header ---------- */
@@ -162,7 +164,10 @@ main{margin-top:16px}
 .srow .sn small{display:block;font-weight:600;color:#6b7a72;font-size:12px}
 .stepper{display:flex;align-items:center;gap:4px}
 .stepper button{width:34px;height:34px;border-radius:50%;background:#e8f5ec;color:#1f7a50;font-weight:900;font-size:18px}
-.stepper input{width:84px;text-align:right;padding:7px 8px;border-radius:10px;border:2px solid rgba(0,0,0,.1);font-weight:800;font-size:16px;color:var(--ink);background:#fff}
+.stepper .amtbox{min-width:92px;text-align:right;padding:7px 10px;border-radius:10px;border:2px solid rgba(0,0,0,.1);font-weight:800;font-size:16px;color:var(--ink);background:#fff;font-variant-numeric:tabular-nums}
+.stepper .amtbox.empty{color:#9aa59f}
+.stepper button[data-d]{touch-action:none}
+.stepper button:active{transform:scale(.9)}
 .leftover{position:sticky;bottom:-22px;margin:10px -18px -22px;padding:12px 18px calc(var(--sb) + 18px);background:#fffaf0;box-shadow:0 -8px 20px rgba(255,250,240,.9)}
 .leftover .lo{display:flex;justify-content:space-between;font-weight:800}
 .leftover .lo b{font-variant-numeric:tabular-nums}
@@ -287,3 +292,35 @@ main{margin-top:16px}
 body.calm *,body.calm *::before,body.calm *::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.12s!important}
 
 .seg.wrap{flex-wrap:wrap}.seg.wrap button{flex:1 1 45%}
+
+/* ---------- 1.1: amount pad, amount buttons, quick sheet, pour ---------- */
+.amtfield{display:block;width:100%;text-align:left;padding:13px 14px;border-radius:14px;border:2px solid rgba(0,0,0,.1);background:#fff;font-size:19px;font-weight:800;color:var(--ink);font-variant-numeric:tabular-nums;position:relative}
+.amtfield::after{content:"✏️";position:absolute;right:12px;top:50%;transform:translateY(-50%);font-size:16px;opacity:.7}
+.amtfield.empty{color:#9aa59f;font-weight:700;font-size:17px}
+.amtfield:active{border-color:#1f8a5b;transform:scale(.99)}
+.amtfield.wiggle,.amtbox.wiggle{animation:wiggle .5s}
+.pad{position:fixed;inset:0;z-index:75;pointer-events:none}
+.pad.on{pointer-events:auto}
+.pad-bg{position:absolute;inset:0;background:rgba(0,0,0,.5);opacity:0;transition:opacity .25s}
+.pad.on .pad-bg{opacity:1}
+.pad-card{position:absolute;left:0;right:0;bottom:0;max-height:calc(100% - var(--st) - 20px);overflow:auto;background:#fffaf0;color:var(--ink);border-radius:26px 26px 0 0;
+  padding:10px 18px calc(var(--sb) + 22px);transform:translateY(105%);transition:transform .38s cubic-bezier(.2,1.15,.35,1);box-shadow:0 -10px 40px rgba(0,0,0,.35)}
+.pad.on .pad-card{transform:none}
+.pad-card h2{padding-right:40px;margin:4px 0 6px;font-size:20px;font-weight:900}
+.bigamt.fresh{background:rgba(31,138,91,.13);border-radius:14px;margin-left:auto;margin-right:auto;width:fit-content;padding:0 12px}
+.quick .clr{background:rgba(0,0,0,.06);color:#55635c}
+.qgo{display:flex;gap:10px}
+.qgo .btn{flex:1;font-size:18px}
+.qsrc{display:flex;align-items:center;gap:10px;margin-top:12px}
+.qsrc>span{font-size:13px;font-weight:800;color:#6b7a72;white-space:nowrap}
+.qsrc .seg{flex:1}
+.qnote{margin-top:6px;font-size:13px;min-height:0}
+.grid-hint{grid-column:1/-1;text-align:center;color:var(--muted);font-size:13px;font-weight:700;margin-top:2px}
+.env{-webkit-touch-callout:none}
+.env.pouring{transform:scale(1.06);box-shadow:0 0 0 4px #fff8,0 0 34px 8px var(--gold),0 10px 22px rgba(0,0,0,.3);z-index:6;transition:transform .2s cubic-bezier(.2,1.6,.4,1)}
+.env.pouring.bump{animation:bump .3s}
+.pour-bubble{position:absolute;left:0;top:0;transform:translate(-50%,-50%);background:linear-gradient(180deg,#ffe27a,var(--gold2));color:#3b2a00;font-weight:900;font-size:24px;
+  padding:8px 18px 7px;border-radius:999px;box-shadow:0 4px 0 #b87a00,0 10px 24px rgba(0,0,0,.35);text-align:center;white-space:nowrap;font-variant-numeric:tabular-nums}
+.pour-bubble small{display:block;font-size:11px;font-weight:800;opacity:.75;margin-top:-1px}
+.toast.has-act{display:flex;align-items:center;gap:12px;padding:8px 8px 8px 18px}
+.toast .tact{background:#1f8a5b;color:#fff;font-weight:900;padding:8px 14px;border-radius:999px}
