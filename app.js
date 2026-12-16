@@ -39,7 +39,7 @@ const SOURCES = ['Paycheck','Side job','Tips','Gift','Other'];
 /* ---------------- state ---------------- */
 function blank() {
   return {v:1, setupDone:false, name:'', period:'biweekly', usualPay:0, cash:0, envelopes:[], tx:[], lastPayday:null,
-    bank:{bal:null, asOf:null, src:'', cap:true, tx:[], importedAt:null},
+    bank:{bal:null, asOf:null, src:'', cap:true, tx:[], importedAt:null, sortFrom:null},
     settings:{sound:true, motion:'full', pin:null, lockAfter:60, hideTip:false, favAmt:2000, startQuick:false}, createdAt:Date.now(), updatedAt:0};
 }
 function normalize(o) {
@@ -56,7 +56,8 @@ function normalize(o) {
   bk.bal = bk.bal == null || !isFinite(+bk.bal) ? null : Math.round(+bk.bal);
   bk.cap = bk.cap !== false;
   bk.tx = (Array.isArray(bk.tx) ? bk.tx : []).filter(t => t && t.d && isFinite(+t.amt)).slice(0, 300)
-    .map(t => ({k:String(t.k || ''), d:String(t.d).slice(0, 10), amt:Math.round(+t.amt), desc:maskDigits(String(t.desc || '')).slice(0, 80)}));
+    .map(t => ({k:String(t.k || ''), d:String(t.d).slice(0, 10), amt:Math.round(+t.amt), desc:maskDigits(String(t.desc || '')).slice(0, 80), s:t.s === 'skip' ? 'skip' : '', m:t.m ? String(t.m) : ''}));
+  bk.sortFrom = /^\d{4}-\d{2}-\d{2}$/.test(bk.sortFrom || '') ? bk.sortFrom : null;
   s.bank = bk;
   if (![500, 1000, 2000, 5000].includes(s.settings.favAmt)) s.settings.favAmt = 2000;
   return s;
@@ -73,15 +74,16 @@ const totalInEnv = () => S.envelopes.reduce((a, e) => a + e.bal, 0);
 /* ---------------- bank balance (typed in or read from a bank file, never sent anywhere) ---------------- */
 const maskDigits = s => s.replace(/\d[\d\s-]{2,}\d/g, m => (m.replace(/\D/g, '').length >= 4 ? '••••' : m));
 const bankSet = () => S.bank.bal != null;
-const spentSinceBank = () => { const t0 = S.bank.asOf ? Date.parse(S.bank.asOf) : 0; return S.tx.filter(t => !t.undone && t.kind === 'spend' && Date.parse(t.at) > t0).reduce((a, t) => a + t.amt, 0); };
+const looseAvail = () => Math.max(0, S.cash);
+const spentSinceBank = () => { const t0 = S.bank.asOf ? Date.parse(S.bank.asOf) : 0; return S.tx.filter(t => !t.undone && !t.bk && t.kind === 'spend' && Date.parse(t.at) > t0).reduce((a, t) => a + t.amt, 0); };
 const bankNow = () => bankSet() ? S.bank.bal - spentSinceBank() : null;
 const inApp = () => totalInEnv() + S.cash;
 const bankCapOn = () => bankSet() && S.bank.cap;
 const bankFree = () => bankCapOn() ? Math.max(0, bankNow() - inApp()) : Infinity;
 /* split an add into loose cash first, then new money, and say how much the bank allows */
 function planAdd(amt, useLoose) {
-  const fromLoose = useLoose ? Math.min(S.cash, amt) : 0, free = bankFree();
-  return {fromLoose, extra:amt - fromLoose, max:(useLoose ? S.cash : 0) + free, over:amt - fromLoose > free, free};
+  const fromLoose = useLoose ? Math.min(looseAvail(), amt) : 0, free = bankFree();
+  return {fromLoose, extra:amt - fromLoose, max:(useLoose ? looseAvail() : 0) + free, over:amt - fromLoose > free, free};
 }
 function bankWarnHTML(free, max) {
   return `<div class="bankwarn"><div class="bw-ico">🏦</div><div class="bw-t">Whoa, the bank says no!</div>
@@ -131,13 +133,13 @@ async function saveNow() {
 
 /* ---------------- money moves ---------------- */
 function record(t) { t.id = uid(); t.at = new Date().toISOString(); S.tx.unshift(t); if (S.tx.length > 2000) S.tx.length = 2000; save(); return t; }
-function doPayday(total, alloc, note) {
+function doPayday(total, alloc, note, bk) {
   const list = Object.entries(alloc).filter(([, a]) => a > 0).map(([id, a]) => ({id, amt:a}));
   const used = list.reduce((a, x) => a + x.amt, 0);
   list.forEach(x => addTo(x.id, x.amt));
   const loose = total - used; S.cash += loose;
   S.lastPayday = new Date().toISOString();
-  return record({kind:'payday', amt:total, alloc:list, loose, note:note || 'Payday', names:snap(list.map(x => x.id))});
+  return record({kind:'payday', amt:total, alloc:list, loose, note:note || 'Payday', names:snap(list.map(x => x.id)), ...(bk ? {bk} : {})});
 }
 function doSpend(from, amt, note) { addTo(from, -amt); return record({kind:'spend', amt, from, note, names:snap([from])}); }
 function doMove(from, to, amt, note) { addTo(from, -amt); addTo(to, amt); return record({kind:'move', amt, from, to, note, names:snap([from, to])}); }
@@ -335,7 +337,9 @@ function renderHeader() {
     else {
       const left = bankNow() - inApp();
       bb.className = 'bankchip' + (left < 0 ? ' neg' : '');
-      bb.innerHTML = `<span>🏦</span><b>Bank ${fmt(bankNow())}</b><i>${left < 0 ? `Envelopes are ${fmt(-left)} over ⚠️` : left ? `${fmt(left)} not in envelopes yet` : 'Every dollar has a job 🙌'}</i>`;
+      const todo = bankTodo().length;
+      bb.classList.toggle('todo', !!todo);
+      bb.innerHTML = `<span>🏦</span><b>Bank ${fmt(bankNow())}</b><i>${todo ? `📥 ${todo} to sort ›` : left < 0 ? `Envelopes are ${fmt(-left)} over ⚠️` : left ? `${fmt(left)} not in envelopes yet` : 'Every dollar has a job 🙌'}</i>`;
     }
   }
   renderFavs();
@@ -360,7 +364,7 @@ function favAdd(id) {
   if (busy || !env(id)) return;
   const p = planAdd(S.settings.favAmt, true), amt = Math.min(S.settings.favAmt, p.max);
   if (amt <= 0) { sfx('error'); cls(favEl(id), 'shake', 500); toast('🏦 The bank says no! Every dollar there is already in an envelope.', 3500); return; }
-  const fromLoose = Math.min(S.cash, amt), extra = amt - fromLoose;
+  const fromLoose = Math.min(looseAvail(), amt), extra = amt - fromLoose;
   run(async () => {
     const txs = [], el = favEl(id), to = el ? center(el) : {x:innerWidth / 2, y:200};
     if (fromLoose > 0) txs.push(doMove('loose', id, fromLoose, 'Quick add'));
@@ -654,7 +658,7 @@ function quickFlow(id) {
     $$('#qSrc button', sh).forEach(x => x.classList.toggle('on', x.dataset.s === src));
     $('#kAmt', sh).classList.remove('over');
     $('#kSub', sh).textContent = !amt ? `${e.name} has ${fmt(b)}` : (b - amt >= 0 ? `Spend leaves ${fmt(b - amt)} · Add makes ${fmt(b + amt)}` : `Add makes ${fmt(b + amt)} · Spend is ${fmt(amt - b)} more than it has`);
-    const fromLoose = src === 'loose' ? Math.min(S.cash, amt) : 0;
+    const fromLoose = src === 'loose' ? Math.min(looseAvail(), amt) : 0;
     $('#qSrcNote', sh).textContent = !amt ? '' : src === 'new' ? 'Add counts as new money coming in' : fromLoose < amt ? `Add uses all ${fmt(S.cash)} of loose cash, and ${fmt(amt - fromLoose)} counts as new money` : `Add takes it from loose cash (${fmt(S.cash)} there)`;
     $('#qSpend', sh).disabled = $('#qAdd', sh).disabled = !amt;
     $('#kCover', sh).innerHTML = '';
@@ -666,7 +670,7 @@ function quickFlow(id) {
   const kq = bindKeypad(sh, (c, pop) => { amt = c; setBig($('#kAmt', sh), c, pop); upd(); });
   $('#qSpend', sh).addEventListener('click', () => trySpend(sh, id, amt, $('#kNote', sh).value.trim()));
   $('#qAdd', sh).addEventListener('click', () => {
-    const note = $('#kNote', sh).value.trim(), fromLoose = src === 'loose' ? Math.min(S.cash, amt) : 0, extra = amt - fromLoose;
+    const note = $('#kNote', sh).value.trim(), fromLoose = src === 'loose' ? Math.min(looseAvail(), amt) : 0, extra = amt - fromLoose;
     closeSheet().then(() => run(async () => {
       if (fromLoose > 0) { doMove('loose', id, fromLoose, note); await animateMove('loose', id, fromLoose); }
       if (extra > 0) { doIncome(id, extra, note); await animateIncome(id, extra); }
@@ -776,7 +780,7 @@ function editEnv(id) {
 }
 
 /* ---------------- payday ---------------- */
-function paydayFlow() {
+function paydayFlow({amount = null, bk = null} = {}) {
   if (busy) return;
   if (!S.envelopes.length) { toast('Make an envelope first'); editEnv(null); return; }
   let total = 0, note = 'Paycheck';
@@ -793,15 +797,16 @@ function paydayFlow() {
     const free = bankFree(), over = c > free;
     $('#kAmt', sh).classList.toggle('over', over); $('#pNext', sh).disabled = !c || over;
     if (over) showBankWarn(slot, free, free, () => kp.set(free)); else slot.innerHTML = '';
-  }, S.usualPay || 0);
-  $('#pNext', sh).addEventListener('click', () => splitStep(total, note));
+  }, amount != null ? amount : S.usualPay || 0);
+  if (bk) $('#kSub', sh).textContent = 'From your bank file';
+  $('#pNext', sh).addEventListener('click', () => splitStep(total, note, bk && total === amount ? bk : null));
 }
 function fillToPlan(total) {
   const a = {}; let left = total;
   S.envelopes.forEach(e => { const g = Math.min(e.plan, left); a[e.id] = Math.max(g, 0); left -= a[e.id]; });
   return a;
 }
-function splitStep(total, note) {
+function splitStep(total, note, bk) {
   let alloc = fillToPlan(total);
   const sh = openSheet(`<h2>Split ${fmt(total)}</h2>
     <div class="chips" id="pQuick"><button class="chip" data-q="plan">✨ Fill to plan</button><button class="chip" data-q="even">⚖️ Split evenly</button><button class="chip" data-q="clear">🧹 Clear</button></div>
@@ -837,7 +842,7 @@ function splitStep(total, note) {
     if (total - used() < 0) return;
     if (note === 'Paycheck') S.usualPay = total;
     const a = {...alloc};
-    closeSheet().then(() => run(async () => { doPayday(total, a, note); await animatePayday(total, a); }));
+    closeSheet().then(() => run(async () => { doPayday(total, a, note, bk); await animatePayday(total, a); if (bk && bankTodo().length) setTimeout(sortSheet, 600); }));
   });
 }
 async function animatePayday(total, alloc) {
@@ -1227,7 +1232,7 @@ $('#tabs').addEventListener('click', ev => { const b = ev.target.closest('button
 $('#paydayBtn').addEventListener('click', () => paydayFlow());
 $('#addEnvBtn').addEventListener('click', () => editEnv(null));
 $('#looseBtn').addEventListener('click', () => { if (Date.now() < skipClickUntil) return; openAccount('loose'); });
-$('#bankBtn').addEventListener('click', () => { if (!busy) bankSheet(); });
+$('#bankBtn').addEventListener('click', () => { if (busy) return; if (bankTodo().length) sortSheet(); else bankSheet(); });
 $('#favs').addEventListener('click', ev => {
   const b = ev.target.closest('[data-fav]'); if (!b || busy) return;
   const id = b.closest('.fav').dataset.id;
@@ -1264,7 +1269,7 @@ function startPour() {
   const h = hold; if (!h) return;
   const e = env(h.id);
   if (!e || busy || sheetOpen || locked) { hold = null; return; }
-  busy = true; h.pouring = true; h.base = e.bal; h.loose = S.cash; h.max = S.cash + bankFree();
+  busy = true; h.pouring = true; h.base = e.bal; h.loose = looseAvail(); h.max = looseAvail() + bankFree();
   h.el.classList.add('open', 'pouring'); sfx('flap');
   try { navigator.vibrate && navigator.vibrate(12); } catch (x) {}
   h.bubble = document.createElement('div'); h.bubble.className = 'pour-bubble'; fx().appendChild(h.bubble);
@@ -1433,7 +1438,7 @@ function bankAsOf() {
   return `${S.bank.src === 'file' ? 'From your bank file' : 'You typed it'} on ${when}` + (sp ? `. Minus ${fmt(sp)} you've spent here since then.` : '');
 }
 function bankTxHTML(list) {
-  return `<div class="banktx">${list.map(t => `<div class="btx"><span class="bd">${esc(new Date(t.d + 'T12:00:00').toLocaleDateString('en-US', {month:'short', day:'numeric'}))}</span><span class="bn">${esc(t.desc || (t.amt > 0 ? 'Deposit' : 'Payment'))}</span><b class="${t.amt > 0 ? 'in' : ''}">${t.amt > 0 ? '+' : '-'}${fmt(Math.abs(t.amt))}</b></div>`).join('')}</div>`;
+  return `<div class="banktx">${list.map(t => `<div class="btx ${bankState(t)}"><span class="bt">${bankTag(t)}</span><span class="bd">${esc(new Date(t.d + 'T12:00:00').toLocaleDateString('en-US', {month:'short', day:'numeric'}))}</span><span class="bn">${esc(t.desc || (t.amt > 0 ? 'Deposit' : 'Payment'))}</span><b class="${t.amt > 0 ? 'in' : ''}">${t.amt > 0 ? '+' : '-'}${fmt(Math.abs(t.amt))}</b></div>`).join('')}</div>`;
 }
 function bankSheet() {
   if (busy) return;
@@ -1442,6 +1447,7 @@ function bankSheet() {
     ${set ? `<div class="bigamt" id="bAmt">${fmt(bankNow())}</div><div class="sub">${esc(bankAsOf())}</div>
       <div class="bankcmp"><div><b>${fmt(inApp())}</b><span>In envelopes and loose cash</span></div><div class="${left < 0 ? 'neg' : ''}"><b>${fmt(left)}</b><span>${left < 0 ? 'More than the bank has ⚠️' : 'In the bank, not in envelopes yet'}</span></div></div>`
     : `<div class="bankhero">🏦</div><p class="note" style="text-align:center">Tell me what's in your checking account, and I'll stop you from putting more into envelopes than the bank really has. It stays on this phone.</p>`}
+    ${bankTodo().length ? `<button class="btn gold" id="bSort">📥 Sort ${bankTodo().length} bank ${bankTodo().length === 1 ? 'entry' : 'entries'}</button>` : ''}
     <div class="row"><button class="btn" id="bType" style="flex:1">✏️ Type my balance</button><button class="btn ghost" id="bFile" style="flex:1">📄 Bring in a bank file</button></div>
     <input type="file" id="bankFile" class="hidden">
     ${set ? `<button class="set light" id="bCap"><span class="si">🛑</span>Keep envelopes under my bank balance<span class="sv">${S.bank.cap ? 'On' : 'Off'}</span></button>` : ''}
@@ -1458,6 +1464,7 @@ function bankSheet() {
     Object.assign(S.bank, {bal:v, asOf:new Date().toISOString(), src:'typed'}); save(); renderHeader(); sfx('chaching'); bankSheet();
   }));
   $('#bFile', sh).addEventListener('click', () => $('#bankFile', sh).click());
+  $('#bSort', sh)?.addEventListener('click', () => { sfx('tap'); sortSheet(); });
   $('#bankFile', sh).addEventListener('change', ev => { const f = ev.target.files[0]; if (f) importBankFile(f).finally(() => { ev.target.value = ''; }); });
   $('#bCap', sh)?.addEventListener('click', () => { S.bank.cap = !S.bank.cap; save(); sfx('tap'); bankSheet(); toast(S.bank.cap ? 'Envelopes stay under your bank balance 🛑' : 'Bank limit is off'); });
   $('#bForget', sh)?.addEventListener('click', ev => {
@@ -1526,12 +1533,81 @@ async function importBankFile(file) {
   const fresh = res.tx.filter(t => !have.has(t.k)).map(t => ({...t, desc:maskDigits(t.desc).slice(0, 80)}));
   S.bank.tx = fresh.concat(S.bank.tx).sort((a, b) => b.d.localeCompare(a.d)).slice(0, 300);
   S.bank.importedAt = new Date().toISOString();
+  if (!S.bank.sortFrom) S.bank.sortFrom = dayStr(S.createdAt || Date.now());
   const dates = res.tx.map(t => t.d).sort(), range = dates.length ? ` from ${fmtDay(dates[0])} to ${fmtDay(dates[dates.length - 1])}` : '';
-  if (res.bal != null) { Object.assign(S.bank, {bal:res.bal, asOf:res.asOf || new Date().toISOString(), src:'file'}); save(); renderHeader(); sfx('chaching'); if (!calm()) confetti(50); toast(`Got your balance (${fmt(res.bal)}) and ${res.tx.length} bank entries${range} 🏦`, 4200); bankSheet(); return; }
+  if (res.bal != null) { Object.assign(S.bank, {bal:res.bal, asOf:res.asOf || new Date().toISOString(), src:'file'}); save(); renderHeader(); sfx('chaching'); if (!calm()) confetti(50); toast(`Got your balance (${fmt(res.bal)}) and ${res.tx.length} bank entries${range} 🏦`, 4200); afterImport(); return; }
   save(); sfx('pop');
   const v = await amountPad({title:"What's your balance right now?", value:S.bank.bal || 0, hint:`Got ${res.tx.length} bank entries${range}. This file type doesn't include the balance.`});
   if (v != null) { Object.assign(S.bank, {bal:v, asOf:new Date().toISOString(), src:'typed'}); save(); renderHeader(); sfx('chaching'); }
-  bankSheet();
+  afterImport();
+}
+/* ---------------- charges to sort: each bank entry goes into the envelope it came from ---------------- */
+const dayStr = ts => { const d = new Date(ts); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const bankLinked = k => S.tx.find(t => !t.undone && t.bk === k);
+const bankState = t => bankLinked(t.k) ? 'sorted' : t.s === 'skip' ? 'skipped' : (S.bank.sortFrom && t.d >= S.bank.sortFrom) ? 'todo' : 'old';
+const bankTodo = () => S.bank.tx.filter(t => bankState(t) === 'todo').sort((a, b) => a.d.localeCompare(b.d));
+function bankTag(t) {
+  const st = bankState(t), l = st === 'sorted' ? bankLinked(t.k) : null;
+  return st === 'sorted' ? (l.kind === 'payday' ? '💵' : l.kind === 'spend' ? emojiOf(l.from, l) : '💰') : st === 'skipped' ? '✓' : st === 'todo' ? '📥' : '';
+}
+/* a spend you already logged by hand that looks like this bank charge */
+function bankMatch(b) {
+  const used = new Set(S.bank.tx.map(t => t.m).filter(Boolean)), d0 = Date.parse(b.d + 'T12:00:00');
+  return S.tx.find(t => !t.undone && !t.bk && t.kind === 'spend' && t.amt === -b.amt && !used.has(t.id) && Math.abs(Date.parse(t.at) - d0) <= 4 * 864e5) || null;
+}
+function afterImport() {
+  const n = bankTodo().length;
+  if (n) { setTimeout(() => toast(`📥 ${n} bank ${n === 1 ? 'entry' : 'entries'} to sort`, 2600), 900); sortSheet(); } else bankSheet();
+}
+function sortSheet() {
+  if (busy) return;
+  const list = bankTodo(), b = list[0];
+  if (!b) {
+    const older = S.bank.tx.some(t => bankState(t) === 'old');
+    const sh = openSheet(`<h2>📥 Bank entries</h2><div class="bankhero">🎉</div>
+      <p class="note" style="text-align:center">Nothing to sort. Every bank charge has an envelope.${older ? ` Entries from before ${fmtDay(S.bank.sortFrom)} count as history, since your envelopes started after them.` : ''}</p>
+      ${older ? `<button class="btn ghost" id="sEarlier">Also sort the 7 days before that</button>` : ''}
+      <button class="btn" id="sDone">Done</button>`);
+    $('#sDone', sh).addEventListener('click', () => closeSheet());
+    $('#sEarlier', sh)?.addEventListener('click', () => { S.bank.sortFrom = dayStr(Date.parse(S.bank.sortFrom + 'T12:00:00') - 7 * 864e5); save(); renderHeader(); sortSheet(); });
+    return;
+  }
+  const charge = b.amt < 0, amt = Math.abs(b.amt), m = charge ? bankMatch(b) : null;
+  const sh = openSheet(`<h2>📥 Sort your bank ${list.length === 1 ? 'entry' : 'entries'}</h2><div class="sub">${list.length} to go</div>
+    <div class="bcard ${charge ? 'out' : 'in'}" id="sCard"><div class="bcd">${esc(fmtDay(b.d))} · ${charge ? 'Charge' : 'Deposit'}</div>
+      <div class="bca">${charge ? '-' : '+'}${fmt(amt)}</div><div class="bcn">${esc(b.desc || (charge ? 'Bank charge' : 'Deposit'))}</div></div>
+    ${m ? `<div class="bmatch"><span>Looks like you already logged this: ${esc(emojiOf(m.from, m))} ${esc(nameOf(m.from, m))}, ${esc(new Date(m.at).toLocaleDateString('en-US', {month:'short', day:'numeric'}))}${m.note ? ' (' + esc(m.note) + ')' : ''}</span><button type="button" id="sMatch">Yes, that's it</button></div>` : ''}
+    ${charge ? `<h3>Which envelope paid for it?</h3>
+      <div class="pickgrid ready" id="sGrid">${S.envelopes.map(e => `<button type="button" class="pick" data-id="${e.id}" style="--c:${e.color}"><span class="pe">${e.emoji}</span><span class="pn">${esc(e.name)}</span><span class="pb${e.bal < amt ? ' short' : ''}">${fmt(e.bal)}</span></button>`).join('')}
+        <button type="button" class="pick" data-id="loose" style="--c:#fff1c2"><span class="pe">💵</span><span class="pn">Loose cash</span><span class="pb${S.cash < amt ? ' short' : ''}">${fmt(S.cash)}</span></button></div>`
+    : `<h3>What was this money?</h3><div class="bdep"><button type="button" class="btn gold" id="sPay">💵 Payday: split it into envelopes</button><button type="button" class="btn ghost" id="sLoose">Put it in loose cash</button></div>`}
+    <div class="row"><button class="btn ghost" id="sSkip" style="flex:1">Already counted</button><button class="btn ghost" id="sLater" style="flex:1">Later</button></div>`);
+  let picked = false;
+  const next = () => { renderAll(); if (bankTodo().length) sortSheet(); else { sfx('chaching'); if (!calm()) confetti(60); closeSheet(); toast('All sorted! Every bank charge has an envelope 🎉', 3200); } };
+  const flyCard = async el => {
+    const card = $('#sCard', sh); if (calm() || !card || !el) return;
+    const a = card.getBoundingClientRect(), z = el.getBoundingClientRect();
+    await card.animate([{transform:'none', opacity:1}, {transform:`translate(${z.left + z.width / 2 - (a.left + a.width / 2)}px,${z.top + z.height / 2 - (a.top + a.height / 2)}px) scale(.15) rotate(-12deg)`, opacity:.2}], {duration:420, easing:'cubic-bezier(.5,0,.8,.4)', fill:'forwards'}).finished.catch(() => {});
+  };
+  $('#sLater', sh).addEventListener('click', () => closeSheet());
+  $('#sSkip', sh).addEventListener('click', () => { b.s = 'skip'; save(); sfx('swish'); next(); });
+  $('#sMatch', sh)?.addEventListener('click', () => { b.s = 'skip'; b.m = m.id; save(); sfx('pop'); toast('Matched it up ✓'); next(); });
+  if (charge) $('#sGrid', sh).addEventListener('click', async ev => {
+    const p = ev.target.closest('.pick'); if (!p || picked) return;
+    picked = true; const id = p.dataset.id;
+    cls(p, 'bump', 400); sfx('coin'); await flyCard(p);
+    const t = doSpend(id, amt, b.desc ? b.desc.slice(0, 40) : 'Bank charge'); t.bk = b.k; save();
+    const short = id === 'loose' ? Math.max(0, -S.cash) : Math.max(0, -(env(id)?.bal || 0));
+    next();
+    if (short > 0) toast(`${nameOf(id)} is ${fmt(short)} below zero now`, 5000, S.cash > 0 && id !== 'loose' ? {label:'Cover it from loose cash', fn:() => { const c = Math.min(S.cash, short); doMove('loose', id, c, 'Covered a bank charge'); renderHeader(); refreshEnv(id); sfx('swish'); toast(`Covered ${fmt(c)} from loose cash`); }} : null);
+  });
+  else {
+    $('#sPay', sh).addEventListener('click', () => { sfx('tap'); closeSheet().then(() => paydayFlow({amount:amt, bk:b.k})); });
+    $('#sLoose', sh).addEventListener('click', async () => {
+      if (picked) return; picked = true; sfx('coin'); await flyCard($('#sLoose', sh));
+      const t = doIncome('loose', amt, b.desc ? b.desc.slice(0, 40) : 'Bank deposit'); t.bk = b.k; save(); next();
+    });
+  }
 }
 const fmtDay = d => new Date(d + 'T12:00:00').toLocaleDateString('en-US', {month:'short', day:'numeric'});
 
