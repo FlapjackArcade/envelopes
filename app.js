@@ -2,7 +2,7 @@
    Nothing here talks to a server. All numbers are saved in this browser's own storage. */
 (() => {
 'use strict';
-const VERSION = '1.5.0';
+const VERSION = '1.6.0';
 const STORE_KEY = 'envelopes-state';
 const DB_NAME = 'envelopes-app';
 
@@ -38,9 +38,9 @@ const SOURCES = ['Paycheck','Side job','Tips','Gift','Other'];
 
 /* ---------------- state ---------------- */
 function blank() {
-  return {v:1, setupDone:false, name:'', period:'biweekly', usualPay:0, cash:0, envelopes:[], tx:[], lastPayday:null,
+  return {v:1, setupDone:false, name:'', period:'biweekly', usualPay:0, cash:0, envelopes:[], tx:[], lastPayday:null, nextPayday:null, freshAt:null,
     bank:{bal:null, asOf:null, src:'', cap:true, tx:[], importedAt:null, sortFrom:null},
-    settings:{sound:true, motion:'full', pin:null, lockAfter:60, hideTip:false, hidePinTip:false, favAmt:2000, startQuick:false}, createdAt:Date.now(), updatedAt:0};
+    settings:{sound:true, motion:'full', pin:null, lockAfter:60, hideTip:false, hidePinTip:false, hideGuide:false, favAmt:2000, startQuick:false}, createdAt:Date.now(), updatedAt:0};
 }
 function normalize(o) {
   const b = blank();
@@ -49,7 +49,9 @@ function normalize(o) {
   s.settings = Object.assign(blank().settings, o.settings || {});
   s.envelopes = (Array.isArray(s.envelopes) ? s.envelopes : []).filter(e => e && e.id).map((e, i) => ({
     id:String(e.id), name:String(e.name || 'Envelope').slice(0, 40), emoji:e.emoji || '✉️', color:e.color || COLORS[i % COLORS.length],
-    plan:Math.round(+e.plan || 0), bal:Math.round(+e.bal || 0), createdAt:e.createdAt || Date.now(), updatedAt:e.updatedAt || Date.now()}));
+    plan:Math.round(+e.plan || 0), bal:Math.round(+e.bal || 0), createdAt:e.createdAt || Date.now(), updatedAt:e.updatedAt || Date.now(),
+    ...(e.bill && +e.bill.amt > 0 ? {bill:{amt:Math.round(+e.bill.amt), due:clamp(Math.round(+e.bill.due) || 1, 1, 31)}} : {})}));
+  s.nextPayday = /^\d{4}-\d{2}-\d{2}$/.test(s.nextPayday || '') ? s.nextPayday : null;
   s.tx = (Array.isArray(s.tx) ? s.tx : []).filter(t => t && t.id && t.kind);
   s.cash = Math.round(+s.cash || 0);
   const bk = Object.assign(blank().bank, o.bank && typeof o.bank === 'object' ? o.bank : {});
@@ -139,6 +141,7 @@ function doPayday(total, alloc, note, bk) {
   list.forEach(x => addTo(x.id, x.amt));
   const loose = total - used; S.cash += loose;
   S.lastPayday = new Date().toISOString();
+  if (S.nextPayday && (note || 'Payday') === 'Paycheck') S.nextPayday = payDays(dayStr(Date.now() + 864e5), 1)[0] || null;
   return record({kind:'payday', amt:total, alloc:list, loose, note:note || 'Payday', names:snap(list.map(x => x.id)), ...(bk ? {bk} : {})});
 }
 function doSpend(from, amt, note) { addTo(from, -amt); return record({kind:'spend', amt, from, note, names:snap([from])}); }
@@ -293,9 +296,11 @@ function sfxTick(i) { if (S.settings.sound === false) return; try { tone(520 + M
 
 /* ---------------- envelope card ---------------- */
 function envState(e) {
-  const pct = e.plan > 0 ? clamp(e.bal / e.plan, 0, 1) : (e.bal > 0 ? 1 : 0);
+  const goal = e.bill ? e.bill.amt : e.plan;
+  const pct = goal > 0 ? clamp(e.bal / goal, 0, 1) : (e.bal > 0 ? 1 : 0);
+  const bp = e.bill ? billPlan(e) : null, dueSoon = bp && bp.need > 0 && bp.days <= 7;
   return {pct, barCls:e.bal <= 0 ? 'zero' : (pct < .25 ? 'low' : ''), bills:e.bal > 0 ? Math.min(3, 1 + Math.floor(pct * 2.99)) : 0,
-    badge:e.bal <= 0 && (e.plan > 0 || e.bal < 0) ? 'empty' : (e.plan > 0 && e.bal >= e.plan ? 'full' : '')};
+    badge:dueSoon ? 'due' : e.bal <= 0 && (goal > 0 || e.bal < 0) ? 'empty' : (goal > 0 && e.bal >= goal ? 'full' : ''), bp};
 }
 function cashHTML(n) { let h = ''; for (let i = 0; i < n; i++) h += `<div class="b" style="transform:translate(${(i - 1) * 4}px,${i * -3}px) rotate(${(i - 1) * 4}deg)"></div>`; return h; }
 function envHTML(e, i = 0, enter = false) {
@@ -303,8 +308,8 @@ function envHTML(e, i = 0, enter = false) {
   return `<button class="env${enter ? ' enter' : ''}" data-id="${e.id}" style="--c:${e.color};--i:${i}" aria-label="${esc(e.name)} ${fmt(e.bal)}">
     <div class="cash">${cashHTML(s.bills)}</div><div class="pocket"></div><div class="flap"></div>
     <div class="stamp">${e.emoji}</div>
-    <div class="badge ${s.badge}">${s.badge === 'full' ? 'FULL' : s.badge === 'empty' ? 'EMPTY' : ''}</div>
-    <div class="label"><div class="nm">${esc(e.name)}</div><div class="amt${e.bal < 0 ? ' neg' : ''}" data-v="${e.bal}">${fmt(e.bal)}</div>
+    <div class="badge ${s.badge}">${s.badge === 'full' ? 'FULL' : s.badge === 'empty' ? 'EMPTY' : s.badge === 'due' ? (s.bp.days ? `DUE IN ${s.bp.days}D` : 'DUE TODAY') : ''}</div>
+    <div class="label"><div class="nm">${esc(e.name)}</div>${s.bp ? `<div class="due-l">${fmt(e.bill.amt).replace('.00', '')} due ${esc(fmtDay(s.bp.due))}</div>` : ''}<div class="amt${e.bal < 0 ? ' neg' : ''}" data-v="${e.bal}">${fmt(e.bal)}</div>
     <div class="bar"><i class="${s.barCls}" style="width:${s.pct * 100}%"></i></div></div></button>`;
 }
 function envEl(id) { return id === 'loose' ? $('#looseBtn') : $$('#envGrid .env').find(el => el.dataset.id === id); }
@@ -383,8 +388,9 @@ function renderGrid(enterAll = false) {
   const tip = (!standalone() && !S.settings.hideTip) ? `<div class="install-tip" style="grid-column:1/-1"><b>Tip:</b> add me to your Home Screen (Share, then Add to Home Screen) and use that icon. Safari and the Home Screen app keep separate envelopes. <button class="link" data-a="hidetip" style="color:var(--gold);padding:6px 0 0;text-align:left">Got it</button></div>` : '';
   const lockTip = (S.setupDone && !S.settings.pin && !S.settings.hidePinTip) ? `<div class="lock-tip" style="grid-column:1/-1"><div class="lt-ico">🔒</div><div class="lt-body"><b>Lock your envelopes</b><span>${bankSet() ? 'Your bank balance and spending are in here.' : 'Your budget is in here.'} A 4-digit passcode keeps it private when someone picks up your phone.</span>
     <div class="lt-b"><button type="button" class="lt-on" data-a="pinon">Turn on a passcode</button><button type="button" class="lt-no" data-a="hidepintip">Not now</button></div></div></div>` : '';
+  const guide = guideHTML();
   if (!S.envelopes.length) { g.innerHTML = tip + `<div class="empty-state">No envelopes yet.<br>Tap New envelope to make one.</div>`; return; }
-  g.innerHTML = tip + lockTip + S.envelopes.map((e, i) => envHTML(e, i, enterAll || firstRender)).join('') + `<div class="grid-hint">Tap an envelope to spend or add. Hold one to pour money in, or drag your loose cash onto it. 💸</div>`;
+  g.innerHTML = tip + guide + lockTip + S.envelopes.map((e, i) => envHTML(e, i, enterAll || firstRender)).join('') + `<div class="grid-hint">Tap an envelope to spend or add. Hold one to pour money in, or drag your loose cash onto it. 💸</div>`;
   $$('.env.enter', g).forEach(el => el.addEventListener('animationend', () => el.classList.remove('enter'), {once:true}));
   firstRender = false;
 }
@@ -747,23 +753,32 @@ function editEnv(id) {
   const sh = openSheet(`<h2>${e ? 'Edit envelope' : 'New envelope'}</h2>
     <div class="big-env" style="width:170px;margin-top:70px"><div class="env" id="pv" style="--c:${d.color}"><div class="cash">${cashHTML(1)}</div><div class="pocket"></div><div class="flap"></div><div class="stamp">${d.emoji}</div></div></div>
     <label class="field"><span>Name</span><input id="eName" maxlength="40" value="${esc(d.name)}" placeholder="Groceries" autocomplete="off"></label>
-    <div class="field"><span>Goes in each payday</span>${amtField(d.plan, 'ePlan', 'Tap to set an amount')}</div>
+    <div class="seg" id="eKind"><button type="button" data-k="env" class="${d.bill ? '' : 'on'}">Spending money</button><button type="button" data-k="bill" class="${d.bill ? 'on' : ''}">Monthly bill</button></div>
+    <div id="ePlanF" class="field${d.bill ? ' hidden' : ''}"><span>Goes in each payday</span>${amtField(d.plan, 'ePlan', 'Tap to set an amount')}</div>
+    <div id="eBillF" class="${d.bill ? '' : 'hidden'}"><div class="field"><span>Bill amount each month</span>${amtField(d.bill?.amt || 0, 'eBillAmt', 'Tap to set an amount')}</div>
+      <label class="field"><span>Due on day</span><select id="eDue">${Array.from({length:31}, (_, i) => `<option value="${i + 1}" ${(d.bill?.due || 1) === i + 1 ? 'selected' : ''}>${ordinal(i + 1)} of the month</option>`).join('')}</select></label>
+      <p class="note sm">Payday splits the bill across your paychecks before it's due.</p></div>
     <h3>Sticker</h3><div class="emojis" id="eEmo">${EMOJIS.map(x => `<button type="button" class="${x === d.emoji ? 'on' : ''}">${x}</button>`).join('')}</div>
     <h3>Color</h3><div class="colors" id="eCol">${COLORS.map(c => `<button type="button" style="--c:${c}" data-c="${c}" class="${c === d.color ? 'on' : ''}"></button>`).join('')}</div>
     <button class="btn" id="eSave">${e ? 'Save' : 'Make envelope'}</button>
     ${e ? `<button class="link red" id="eDel">Delete this envelope</button>` : ''}`);
   const pv = $('#pv', sh);
   setTimeout(() => { pv.classList.add('open'); sfx('flap'); }, 250);
+  let isBill = !!d.bill;
+  $('#eKind', sh).addEventListener('click', ev => { const b = ev.target.closest('button'); if (!b) return; isBill = b.dataset.k === 'bill'; $$('#eKind button', sh).forEach(x => x.classList.toggle('on', x === b)); $('#ePlanF', sh).classList.toggle('hidden', isBill); $('#eBillF', sh).classList.toggle('hidden', !isBill); sfx('tap'); });
+  $('#eBillAmt', sh).addEventListener('click', () => pickAmt($('#eBillAmt', sh), 'Bill amount each month'));
   $('#ePlan', sh).addEventListener('click', () => pickAmt($('#ePlan', sh), 'Goes in each payday', `Every ${S.period === 'monthly' ? 'month' : 'payday'}, this much goes in`));
   $('#eEmo', sh).addEventListener('click', ev => { const b = ev.target.closest('button'); if (!b) return; d.emoji = b.textContent; $$('#eEmo button', sh).forEach(x => x.classList.toggle('on', x === b)); $('.stamp', pv).textContent = d.emoji; cls(pv, 'wiggle'); sfx('pop'); });
   $('#eCol', sh).addEventListener('click', ev => { const b = ev.target.closest('button'); if (!b) return; d.color = b.dataset.c; $$('#eCol button', sh).forEach(x => x.classList.toggle('on', x === b)); pv.style.setProperty('--c', d.color); cls(pv, 'wiggle'); sfx('pop'); });
   $('#eSave', sh).addEventListener('click', () => {
     const name = $('#eName', sh).value.trim();
     if (!name) { cls($('#eName', sh), 'shake', 500); sfx('error'); $('#eName', sh).focus(); return; }
-    const plan = amtOf($('#ePlan', sh));
-    if (e) { Object.assign(e, {name, emoji:d.emoji, color:d.color, plan, updatedAt:Date.now()}); save(); closeSheet().then(() => { renderAll(); const el = envEl(e.id); cls(el, 'wiggle'); }); }
+    const plan = isBill ? 0 : amtOf($('#ePlan', sh)), billAmt = amtOf($('#eBillAmt', sh));
+    if (isBill && !billAmt) { cls($('#eBillAmt', sh), 'shake', 500); sfx('error'); toast('Set the bill amount'); return; }
+    const bill = isBill ? {amt:billAmt, due:+$('#eDue', sh).value} : null;
+    if (e) { Object.assign(e, {name, emoji:d.emoji, color:d.color, plan, updatedAt:Date.now()}); if (bill) e.bill = bill; else delete e.bill; save(); closeSheet().then(() => { renderAll(); const el = envEl(e.id); cls(el, 'wiggle'); }); }
     else {
-      const n = {id:uid(), name, emoji:d.emoji, color:d.color, plan, bal:0, createdAt:Date.now(), updatedAt:Date.now()};
+      const n = {id:uid(), name, emoji:d.emoji, color:d.color, plan, bal:0, createdAt:Date.now(), updatedAt:Date.now(), ...(bill ? {bill} : {})};
       S.envelopes.push(n); save();
       closeSheet().then(() => { renderHeader(); renderGrid(); const el = envEl(n.id); if (el) { el.classList.add('enter'); el.addEventListener('animationend', () => el.classList.remove('enter'), {once:true}); scrollIntoViewIfNeeded(el); } sfx('chaching'); toast(`${name} is ready ✉️`); });
     }
@@ -805,15 +820,18 @@ function paydayFlow({amount = null, bk = null} = {}) {
 }
 function fillToPlan(total) {
   const a = {}; let left = total;
-  S.envelopes.forEach(e => { const g = Math.min(e.plan, left); a[e.id] = Math.max(g, 0); left -= a[e.id]; });
+  const bills = S.envelopes.filter(e => e.bill).map(e => ({e, bp:billPlan(e)})).sort((x, y) => x.bp.due.localeCompare(y.bp.due));
+  bills.forEach(({e, bp}) => { const g = Math.min(bp.perPay, left); a[e.id] = Math.max(g, 0); left -= a[e.id]; });
+  S.envelopes.filter(e => !e.bill).forEach(e => { const g = Math.min(e.plan, left); a[e.id] = Math.max(g, 0); left -= a[e.id]; });
   return a;
 }
 function splitStep(total, note, bk) {
   let alloc = fillToPlan(total);
   const sh = openSheet(`<h2>Split ${fmt(total)}</h2>
     <div class="chips" id="pQuick"><button class="chip" data-q="plan">✨ Fill to plan</button><button class="chip" data-q="even">⚖️ Split evenly</button><button class="chip" data-q="clear">🧹 Clear</button></div>
+    ${S.envelopes.some(e => e.bill) ? `<p class="note sm">Fill to plan covers bills first, soonest due first. A bill gets its share for this payday, so rent fills across your paychecks.</p>` : ''}
     <div class="split" id="pList">${S.envelopes.map(e => `<div class="srow" data-id="${e.id}"><div class="se" style="--c:${e.color}">${e.emoji}</div>
-      <div class="sn">${esc(e.name)}<small>${e.plan ? 'Plan ' + fmt(e.plan) : 'No plan'} · has ${fmt(e.bal)}</small></div>
+      <div class="sn">${esc(e.name)}<small>${e.bill ? `${fmt(e.bill.amt)} due ${fmtDay(billPlan(e).due)}` : e.plan ? 'Plan ' + fmt(e.plan) : 'No plan'} · has ${fmt(e.bal)}</small></div>
       ${stepperHTML(0)}</div>`).join('')}</div>
     <div class="leftover"><div class="lo" id="pLo"><span>Goes to loose cash</span><b>$0.00</b></div>
     <button class="btn gold" id="pGo">Stuff the envelopes! ✉️</button></div>`);
@@ -955,6 +973,10 @@ function renderMore() {
     <button class="set" data-a="period"><span class="si">📅</span>Paydays<span class="sv">${PERIODS[S.period]}${S.usualPay ? ' · ' + fmt(S.usualPay) : ''}</span></button>
     <button class="set" data-a="envs"><span class="si">✉️</span>Envelopes<span class="sv">${S.envelopes.length} · ${fmt(S.envelopes.reduce((a, e) => a + e.plan, 0))} a payday</span></button>
     <button class="set" data-a="bank"><span class="si">🏦</span>Bank balance<span class="sv">${bankSet() ? fmt(bankNow()) : 'Not set'}</span></button>
+    <div class="grp">Bills</div>
+    <button class="set" data-a="plan"><span class="si">🗓️</span>Bills and payday plan<span class="sv">${S.envelopes.filter(e => e.bill).length || 'None yet'}</span></button>
+    <button class="set" data-a="findbills"><span class="si">🔎</span>Find bills in my bank activity</button>
+    <button class="set" data-a="fresh"><span class="si">🌱</span>Fresh start<span class="sv">Match the bank</span></button>
     <div class="grp">Quick add</div>
     <button class="set" data-a="favamt"><span class="si">⭐</span>Favorites + button<span class="sv">${fmt(S.settings.favAmt).replace('.00', '')}</span></button>
     <button class="set" data-a="startq"><span class="si">🚀</span>When I open the app<span class="sv">${S.settings.startQuick ? 'Show Quick add' : 'Show envelopes'}</span></button>
@@ -987,6 +1009,9 @@ $('#moreBody').addEventListener('click', ev => {
   else if (a === 'update') checkUpdate();
   else if (a === 'erase') eraseSheet();
   else if (a === 'bank') bankSheet();
+  else if (a === 'plan') planSheet();
+  else if (a === 'findbills') findBillsSheet();
+  else if (a === 'fresh') freshSheet();
   else if (a === 'favamt') { const o = [500, 1000, 2000, 5000]; S.settings.favAmt = o[(o.indexOf(S.settings.favAmt) + 1) % o.length]; save(); renderMore(); renderFavs(); }
   else if (a === 'startq') { S.settings.startQuick = !S.settings.startQuick; save(); renderMore(); if (S.settings.startQuick) toast('Next time you open the app, Quick add pops up 🚀', 3200); }
 });
@@ -1000,13 +1025,14 @@ function periodSheet() {
   let p = S.period;
   const sh = openSheet(`<h2>Paydays</h2><div class="seg wrap" id="pp">${Object.entries(PERIODS).map(([k, v]) => `<button data-p="${k}" class="${k === p ? 'on' : ''}">${v}</button>`).join('')}</div>
     <div class="field"><span>Usual paycheck (fills in on Payday)</span>${amtField(S.usualPay, 'up', 'Tap to set an amount')}</div>
-    <div class="note">Each envelope's amount is per payday.</div><button class="btn" id="pGo2">Save</button>`);
+    <label class="field"><span>Next payday</span><input type="date" id="npd" value="${esc(S.nextPayday || '')}" min="${dayStr(Date.now())}"></label>
+    <div class="note">Each envelope's amount is per payday. The next payday lets bills split across paychecks.</div><button class="btn" id="pGo2">Save</button>`);
   $('#pp', sh).addEventListener('click', ev => { const b = ev.target.closest('button'); if (!b) return; p = b.dataset.p; $$('#pp button', sh).forEach(x => x.classList.toggle('on', x === b)); sfx('tap'); });
   $('#up', sh).addEventListener('click', () => pickAmt($('#up', sh), 'Usual paycheck'));
-  $('#pGo2', sh).addEventListener('click', () => { S.period = p; S.usualPay = amtOf($('#up', sh)); save(); closeSheet().then(renderAll); });
+  $('#pGo2', sh).addEventListener('click', () => { S.period = p; S.usualPay = amtOf($('#up', sh)); const n = $('#npd', sh).value; S.nextPayday = /^\d{4}-\d{2}-\d{2}$/.test(n) ? n : S.nextPayday; save(); closeSheet().then(renderAll); });
 }
 function manageEnvs() {
-  const draw = () => `<h2>Envelopes</h2><div id="mList">${S.envelopes.map((e, i) => `<div class="erow" data-id="${e.id}"><div class="se" style="--c:${e.color}">${e.emoji}</div><div class="en">${esc(e.name)}<div class="note" style="margin:0">${fmt(e.plan)} a payday</div></div>
+  const draw = () => `<h2>Envelopes</h2><div id="mList">${S.envelopes.map((e, i) => `<div class="erow" data-id="${e.id}"><div class="se" style="--c:${e.color}">${e.emoji}</div><div class="en">${esc(e.name)}<div class="note" style="margin:0">${e.bill ? `${fmt(e.bill.amt)} bill, due the ${ordinal(e.bill.due)}` : `${fmt(e.plan)} a payday`}</div></div>
       <button data-m="up" ${i === 0 ? 'disabled style="opacity:.3"' : ''}>↑</button><button data-m="down" ${i === S.envelopes.length - 1 ? 'disabled style="opacity:.3"' : ''}>↓</button><button data-m="edit">✏️</button></div>`).join('') || '<div class="none">No envelopes yet.</div>'}</div>
     <button class="btn" id="mAdd">＋ New envelope</button><div class="note">Payday fills envelopes from the top down, so put the must-pays first.</div>`;
   const sh = openSheet(draw());
@@ -1244,6 +1270,8 @@ $('#favs').addEventListener('contextmenu', ev => ev.preventDefault());
 $('#envGrid').addEventListener('click', ev => {
   if (ev.target.closest('[data-a="hidetip"]')) { S.settings.hideTip = true; save(); renderGrid(); return; }
   if (ev.target.closest('[data-a="pinon"]')) { sfx('tap'); pinSheet(); return; }
+  const gs = ev.target.closest('[data-g]');
+  if (gs) { sfx('tap'); const k = gs.dataset.g; if (k === 'fresh') freshSheet(); else if (k === 'bills') findBillsSheet(); else if (k === 'payday') periodSheet(); else if (k === 'plan') planSheet(); else if (k === 'hide') { S.settings.hideGuide = true; save(); renderGrid(); toast('Bills and payday plan stay in More'); } return; }
   if (ev.target.closest('[data-a="hidepintip"]')) { S.settings.hidePinTip = true; save(); renderGrid(); toast('You can turn it on any time in More, at the top'); return; }
   const el = ev.target.closest('.env'); if (!el || busy || Date.now() < skipClickUntil) return;
   el.classList.add('open'); sfx('flap');
@@ -1553,6 +1581,162 @@ async function importBankFile(file) {
   if (v != null) { Object.assign(S.bank, {bal:v, asOf:new Date().toISOString(), src:'typed'}); save(); renderHeader(); sfx('chaching'); }
   afterImport();
 }
+/* ---------------- bills, paydays and a fresh start ---------------- */
+const ordinal = n => n + (n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th');
+const addDays = (d, n) => dayStr(Date.parse(d + 'T12:00:00') + n * 864e5);
+const daysBetween = (a, b) => Math.round((Date.parse(b + 'T12:00:00') - Date.parse(a + 'T12:00:00')) / 864e5);
+function addMonths(d, n) {
+  const [y, m, dd] = d.split('-').map(Number), t = new Date(y, m - 1 + n, 1), dim = new Date(t.getFullYear(), t.getMonth() + 1, 0).getDate();
+  return dayStr(new Date(t.getFullYear(), t.getMonth(), Math.min(dd, dim), 12));
+}
+/* paydays on or after `from`, counted from the next payday he set */
+function payDays(from, n = 12) {
+  if (!S.nextPayday) return [];
+  const step = d => S.period === 'weekly' ? addDays(d, 7) : S.period === 'biweekly' ? addDays(d, 14) : S.period === 'monthly' ? addMonths(d, 1) : addDays(d, 15);
+  let d = S.nextPayday, out = [], guard = 0;
+  while (d < from && guard++ < 400) d = step(d);
+  while (out.length < n && guard++ < 800) { out.push(d); d = step(d); }
+  return out;
+}
+const nextPayday = () => payDays(dayStr(Date.now()), 1)[0] || null;
+/* next due date for a bill; a payment from its envelope near the due date counts as this month's */
+function billDue(e, today = dayStr(Date.now())) {
+  const [y, m] = today.split('-').map(Number);
+  const inMonth = (yy, mm) => { const dim = new Date(yy, mm, 0).getDate(); return `${yy}-${String(mm).padStart(2, '0')}-${String(Math.min(e.bill.due, dim)).padStart(2, '0')}`; };
+  let due = inMonth(y, m);
+  if (due < today) due = addMonths(inMonth(y, m), 1);
+  const paid = S.tx.find(t => !t.undone && t.kind === 'spend' && t.from === e.id && t.amt >= e.bill.amt * .6);
+  if (paid && daysBetween(dayStr(Date.parse(paid.at)), due) <= 25 && dayStr(Date.parse(paid.at)) <= due) due = addMonths(due, 1);
+  return due;
+}
+function billPlan(e, today = dayStr(Date.now())) {
+  const due = billDue(e, today), need = Math.max(0, e.bill.amt - Math.max(0, e.bal));
+  const pays = payDays(today, 12).filter(p => p <= due).length;
+  const per = need ? Math.min(need, Math.ceil(need / Math.max(1, pays) / 100) * 100) : 0;
+  return {due, need, pays, perPay:per, days:daysBetween(today, due), beforePay:!S.nextPayday || pays === 0};
+}
+function guideHTML() {
+  if (!S.setupDone || S.settings.hideGuide) return '';
+  const bills = S.envelopes.some(e => e.bill), steps = [
+    {k:'fresh', done:!!S.freshAt, t:'Fresh start', s:bankSet() ? `Empty the envelopes and put your ${fmt(bankNow())} bank balance in loose cash` : 'Empty the envelopes and start from your bank balance'},
+    {k:'bills', done:bills, t:'Add your bills', s:'Rent, phone, subscriptions: each gets an envelope with a due day'},
+    {k:'payday', done:!!S.nextPayday, t:'Set your next payday', s:'So bills can split across paychecks'},
+    {k:'plan', done:false, t:'Cover what\'s due before payday', s:'Move loose cash into the bills that can\'t wait'}];
+  if (S.freshAt && bills && S.nextPayday && S.lastPayday && S.lastPayday > S.freshAt) return '';
+  return `<div class="guide" style="grid-column:1/-1"><div class="gd-h"><b>🌱 Let's get you set up</b><button type="button" class="gd-x" data-g="hide">Hide</button></div>
+    ${steps.map((x, i) => `<button type="button" class="gd-s${x.done ? ' done' : ''}" data-g="${x.k}"><span class="gd-n">${x.done ? '✓' : i + 1}</span><span class="gd-t"><b>${esc(x.t)}</b><small>${esc(x.s)}</small></span><span class="gd-a">›</span></button>`).join('')}</div>`;
+}
+function freshSheet() {
+  if (busy) return;
+  const held = inApp(), set = bankSet(), live = S.bank.src === 'live';
+  const sh = openSheet(`<h2>🌱 Fresh start</h2>
+    <p class="note">Starting a budget mid-month is messy. This lines the app up with your bank so you can start clean.</p>
+    <ul class="fs-list"><li>Your envelopes, names, plans and bills stay.</li><li>Every envelope goes to $0, and history is cleared.</li>
+      <li>${set ? `Loose cash becomes <b>${fmt(bankNow())}</b>, your ${live ? 'live ' : ''}bank balance.` : 'Loose cash becomes your bank balance, which you type next.'}</li>
+      <li>Bank charges already in the app count as done, so only new ones wait to be sorted.</li></ul>
+    ${held ? `<p class="note">Right now ${fmt(held)} is in envelopes and loose cash.</p>` : ''}
+    <button class="btn ghost" id="fsBk">💾 Save a backup first</button>
+    <button class="btn gold" id="fsGo">🌱 Start fresh</button>`);
+  $('#fsBk', sh).addEventListener('click', () => { exportBackup(); sh.dataset.bk = 1; });
+  $('#fsGo', sh).addEventListener('click', async () => {
+    const b = $('#fsGo', sh);
+    if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = sh.dataset.bk ? 'Tap again to start fresh' : 'Tap again to start fresh (no backup saved)'; sfx('error'); return; }
+    let amt = set ? bankNow() : await amountPad({title:"What's in checking right now?", value:0, hint:'Use the available balance from your Wells Fargo app'});
+    if (amt == null) return;
+    S.envelopes.forEach(e => { e.bal = 0; e.updatedAt = Date.now(); });
+    S.tx = []; S.cash = amt; S.lastPayday = null; S.freshAt = new Date().toISOString();
+    if (!set) Object.assign(S.bank, {bal:amt, asOf:new Date().toISOString(), src:'typed'});
+    else Object.assign(S.bank, {bal:amt, asOf:new Date().toISOString()});
+    S.bank.tx.forEach(t => { if (!t.s) t.s = 'skip'; t.m = ''; });
+    S.bank.sortFrom = dayStr(Date.now());
+    save(); await closeSheet(); renderAll(true); sfx('chaching'); if (!calm()) confetti(80);
+    toast(`Fresh start! ${fmt(amt)} is in loose cash 🌱`, 3400);
+  });
+}
+/* repeat charges in the bank activity: same merchant at least twice, or marked recurring by the bank */
+const BILL_EMO = [[/rent|apartment|property|landlord|leasing/, '🏠'], [/openai|chatgpt|claude|anthropic/, '🤖'], [/netflix|hulu|disney|hbo|max|paramount|peacock|youtube|spotify|apple|music|prime video/, '🎬'],
+  [/verizon|t mobile|tmobile|at t|cricket|mint|phone|wireless/, '📱'], [/aps|srp|electric|power|energy|gas co|southwest gas|water|utility/, '💡'], [/cox|internet|xfinity|comcast|spectrum|starlink/, '🌐'],
+  [/insurance|geico|progressive|state farm|allstate/, '🚗'], [/gym|fitness|planet|la fitness/, '🏋️'], [/amazon|prime/, '📦'], [/google|icloud|dropbox|microsoft|adobe/, '☁️']];
+const US_ST = new Set('al ak az ar ca co ct de fl ga hi id il in ia ks ky la me md ma mi mn ms mo mt ne nv nh nj nm ny nc nd oh ok or pa ri sc sd tn tx ut vt va wa wv wi wy dc'.split(' '));
+function cleanMerchant(desc) {
+  let x = String(desc || '').toLowerCase().replace(/••••/g, ' ')
+    .replace(/(purchase|recurring payment|recurring)( authorized)?( on)? \S*/g, ' ').replace(/\bcard\b|\bpos\b|\bach\b|\bdebit\b|\bpmt\b|\bpayment\b|\bonline\b|\bweb\b/g, ' ')
+    .replace(/https?\S*|www\.\S*|\.com\S*/g, ' ').replace(/[^a-z ]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return x.split(' ').filter((w, i) => w.length > 1 && !(i && US_ST.has(w))).slice(0, 3).join(' ');
+}
+function findRepeats() {
+  const groups = {};
+  S.bank.tx.filter(t => t.amt < 0).forEach(t => { const k = cleanMerchant(t.desc); if (!k) return; (groups[k] = groups[k] || []).push(t); });
+  const have = S.envelopes.filter(e => e.bill).map(e => e.name.toLowerCase());
+  return Object.entries(groups).map(([k, list]) => {
+    list.sort((a, b) => b.d.localeCompare(a.d));
+    const spread = daysBetween(list[list.length - 1].d, list[0].d), rec = list.some(t => /recurring/i.test(t.desc));
+    if (!(rec || (list.length >= 2 && spread >= 20))) return null;
+    const name = k.split(' ').slice(0, 2).map(w => w[0].toUpperCase() + w.slice(1)).join(' ');
+    if (have.some(h => h.includes(k.split(' ')[0]))) return null;
+    return {k, name, amt:-list[0].amt, due:+list[0].d.slice(8, 10), last:list[0].d, n:list.length, emoji:(BILL_EMO.find(([re]) => re.test(k)) || [0, '🧾'])[1]};
+  }).filter(Boolean).sort((a, b) => b.amt - a.amt).slice(0, 15);
+}
+async function findBillsSheet() {
+  if (busy) return;
+  const o = sfGet();
+  if (o?.url && (!o.deep || Date.now() - o.deep > 7 * 864e5) && sfCallsToday(o).length < SF_DAY_MAX) {
+    openSheet(`<h2>🔎 Looking for bills…</h2><p class="note" style="text-align:center">Reading the last 90 days of your bank activity.</p>`);
+    await sfRefresh(true, 90);
+  }
+  const found = findRepeats(), pick = new Set();
+  const sh = openSheet(`<h2>🔎 Bills I spotted</h2>
+    ${found.length ? `<p class="note">These charges repeat in your bank activity. Tick the ones that should get their own bill envelope. You can change the amount or due day after.</p>
+      <div class="billpick">${found.map((f, i) => `<button type="button" class="bp" data-i="${i}"><span class="bp-c"></span><span class="bp-e">${f.emoji}</span><span class="bp-t"><b>${esc(f.name)}</b><small>${fmt(f.amt)} · last on ${esc(fmtDay(f.last))}${f.n > 1 ? ` · ${f.n} times` : ''}</small></span></button>`).join('')}</div>
+      <button class="btn gold" id="bpGo" disabled>Make bill envelopes</button>`
+    : `<p class="note" style="text-align:center">${S.bank.tx.length ? 'No repeating charges yet. Monthly bills show up once your bank activity covers two months.' : 'Bring in your bank activity first (Bank, then Live from your bank or a bank file), or add bills by hand.'}</p>`}
+    ${S.envelopes.some(e => !e.bill) ? `<h3>Or make one of your envelopes a bill</h3><div class="chips" id="bpMine">${S.envelopes.filter(e => !e.bill).map(e => `<button type="button" class="chip" data-id="${e.id}">${e.emoji} ${esc(e.name)}</button>`).join('')}</div>` : ''}
+    <button class="btn ghost" id="bpHand">＋ Add a new bill</button>
+    <p class="note sm">Rent paid by check or Zelle may not look like a repeat yet, so tap your Rent envelope above and set its amount and due day.</p>`);
+  sh.querySelectorAll('.bp').forEach(b => b.addEventListener('click', () => { const i = +b.dataset.i; pick.has(i) ? pick.delete(i) : pick.add(i); b.classList.toggle('on', pick.has(i)); sfx('tap'); $('#bpGo', sh).disabled = !pick.size; $('#bpGo', sh).textContent = pick.size ? `Make ${pick.size} bill ${pick.size === 1 ? 'envelope' : 'envelopes'}` : 'Make bill envelopes'; }));
+  $('#bpHand', sh).addEventListener('click', () => editBill());
+  $('#bpMine', sh)?.addEventListener('click', ev => { const b = ev.target.closest('[data-id]'); if (b) editBill(b.dataset.id); });
+  $('#bpGo', sh)?.addEventListener('click', () => {
+    const made = [...pick].map(i => found[i]).map((f, j) => ({id:uid(), name:f.name.slice(0, 40), emoji:f.emoji, color:COLORS[(S.envelopes.length + j) % COLORS.length], plan:0, bal:0, bill:{amt:f.amt, due:clamp(f.due, 1, 31)}, createdAt:Date.now(), updatedAt:Date.now()}));
+    S.envelopes = made.concat(S.envelopes); save();
+    closeSheet().then(() => { renderAll(true); sfx('chaching'); if (!calm()) confetti(40); toast(`${made.length} bill ${made.length === 1 ? 'envelope' : 'envelopes'} ready 🧾`); });
+  });
+}
+function editBill(id = null) {
+  closeSheet().then(() => { editEnv(id); setTimeout(() => { const b = $('#eKind [data-k="bill"]'); if (b) b.click(); }, 50); });
+}
+function planSheet() {
+  if (busy) return;
+  const today = dayStr(Date.now()), np = nextPayday();
+  const bills = S.envelopes.filter(e => e.bill).map(e => ({e, bp:billPlan(e, today)})).sort((a, b) => a.bp.due.localeCompare(b.bp.due));
+  const before = bills.filter(x => x.bp.need > 0 && (!np || x.bp.due < np)), owed = before.reduce((a, x) => a + x.bp.need, 0);
+  const sh = openSheet(`<h2>🗓️ Bills and payday plan</h2>
+    <div class="planhead"><div><b>${np ? esc(fmtDay(np)) : 'Not set'}</b><span>Next payday${np ? ` · in ${daysBetween(today, np)} ${daysBetween(today, np) === 1 ? 'day' : 'days'}` : ''}</span></div>
+      <div class="${owed > looseAvail() ? 'neg' : ''}"><b>${fmt(owed)}</b><span>Due before then, not covered yet</span></div></div>
+    ${!np ? `<button class="set light hl" id="plPay"><span class="si">📅</span>Set your next payday<span class="sv">›</span></button>` : ''}
+    ${before.length ? `<button class="btn gold" id="plCover">💵 Cover ${before.length === 1 ? 'it' : 'them'} from loose cash${owed > looseAvail() ? ` (${fmt(looseAvail())} there)` : ''}</button>
+      ${owed > looseAvail() ? `<p class="note">Loose cash is ${fmt(owed - looseAvail())} short. The soonest bills get covered first, and the rest waits for payday or a move from another envelope.</p>` : ''}` : bills.length ? `<p class="note" style="text-align:center">Nothing else is due before payday. 🙌</p>` : ''}
+    ${bills.length ? `<div class="planlist">${bills.map(({e, bp}) => `<button type="button" class="pl" data-id="${e.id}"><span class="pl-e" style="--c:${e.color}">${e.emoji}</span>
+      <span class="pl-t"><b>${esc(e.name)}</b><small>${fmt(e.bill.amt)} due ${esc(fmtDay(bp.due))} · has ${fmt(e.bal)}</small></span>
+      <span class="pl-s ${bp.need ? (np && bp.due < np ? 'warn' : '') : 'ok'}">${!bp.need ? 'Covered ✓' : np && bp.due < np ? `Needs ${fmt(bp.need)} now` : np ? `${fmt(bp.perPay)} next payday` : `Needs ${fmt(bp.need)}`}</span></button>`).join('')}</div>`
+    : `<p class="note" style="text-align:center">No bills yet.</p>`}
+    <div class="row"><button class="btn ghost" id="plFind" style="flex:1">🔎 Find bills</button><button class="btn ghost" id="plAdd" style="flex:1">＋ Add a bill</button></div>
+    <p class="note sm">On payday, Fill to plan pays bills first, soonest due first, then your other envelopes. Big bills like rent get a share of each paycheck before they're due.</p>`);
+  $('#plPay', sh)?.addEventListener('click', () => periodSheet());
+  $('#plFind', sh).addEventListener('click', () => findBillsSheet());
+  $('#plAdd', sh).addEventListener('click', () => editBill());
+  sh.querySelectorAll('.pl').forEach(b => b.addEventListener('click', () => editEnv(b.dataset.id)));
+  $('#plCover', sh)?.addEventListener('click', () => {
+    const moves = []; let left = looseAvail();
+    before.forEach(({e, bp}) => { const a = Math.min(bp.need, left); if (a > 0) { moves.push([e.id, a]); left -= a; } });
+    if (!moves.length) { sfx('error'); toast('Loose cash is empty'); return; }
+    closeSheet().then(() => run(async () => {
+      if (view !== 'env') { setView('env'); await wait(100); }
+      for (const [id, a] of moves) { doMove('loose', id, a, 'Bill before payday'); await animateMove('loose', id, a); }
+      toast(`Covered ${moves.length} ${moves.length === 1 ? 'bill' : 'bills'} 🧾`);
+    }));
+  });
+}
 /* ---------------- live bank through SimpleFIN: the phone talks to SimpleFIN itself, no server in between ----------------
    The Access URL is a password, so it lives in its own spot on this phone, outside backups, and is never shown. */
 const SF_KEY = 'envelopes-simplefin';
@@ -1621,17 +1805,17 @@ function sfApply(acct) {
   save(); renderHeader();
   return n;
 }
-async function sfRefresh(quiet) {
+async function sfRefresh(quiet, days) {
   const o = sfGet(); if (!o?.url || sfBusy) return null;
   const calls = sfCallsToday(o);
   if (calls.length >= SF_DAY_MAX) { if (!quiet) toast(sfWhy({kind:'limit'}), 4200); return null; }
   sfBusy = true; o.calls = calls.concat(Date.now()); o.tried = Date.now(); sfPut(o);
   try {
-    const j = await sfFetch(o.url, o.last ? 30 : 60), accts = sfAccounts(j), probs = sfProblems(j);
+    const j = await sfFetch(o.url, days || (o.last ? 30 : 60)), accts = sfAccounts(j), probs = sfProblems(j);
     const acct = accts.find(a => a.id === o.acct) || accts[0];
     o.accts = accts.map(a => ({id:a.id, name:a.name, bank:a.bank, bal:a.bal})); o.probs = probs; o.err = '';
     if (!acct) { o.err = probs[0] || 'SimpleFIN has no accounts for you yet.'; sfPut(o); if (!quiet) toast(o.err, 4200); return null; }
-    o.acct = acct.id; o.last = Date.now(); sfPut(o);
+    o.acct = acct.id; o.last = Date.now(); if (days >= 90) o.deep = Date.now(); sfPut(o);
     const n = sfApply(acct);
     if (!quiet) { sfx('chaching'); toast(`Bank updated: ${fmt(bankNow())}${n ? ` · ${n} new` : ''} 🏦`, 3200); }
     else if (n && bankTodo().length) toast(`📥 ${bankTodo().length} bank ${bankTodo().length === 1 ? 'entry' : 'entries'} to sort`, 3000);
