@@ -15,6 +15,7 @@ A fun, animated envelope budget app for my phone, inspired by the cash envelope 
 
 - **Payday:** type what came in and the app fills each envelope to its plan, top to bottom, or splits it evenly. Anything left goes to loose cash. Then the cash flies into the envelopes.
 - **Tap an envelope:** type an amount, then Spend or Add, all on one screen. Add uses loose cash first.
+- **Swipe an envelope:** swipe right to add money or left to spend, straight to the keypad.
 - **Hold an envelope:** money pours in, faster the longer you hold. Let go to stop, and Undo is one tap away.
 - **Drag loose cash:** drag the loose cash pile onto an envelope, then pick how much (it suggests what the envelope needs to reach its plan).
 - **Favorites:** the envelopes used most in the last 45 days sit on top, each with a one-tap + button ($5, $10, $20 or $50, set in More).
@@ -24,12 +25,12 @@ A fun, animated envelope budget app for my phone, inspired by the cash envelope 
 - **Fresh start:** More > Fresh start keeps your envelopes, empties them, clears history, and puts your bank balance in loose cash, so a messy first week lines up with the bank. A setup guide on the main screen walks through it.
 - **Bills:** any envelope can be a monthly bill with an amount and due day. Your bills shows common bills (rent, phone, insurance and more): tap one, type the amount, pick the due day. It also spots charges that come back monthly, every 2 weeks or weekly in your bank activity (90 days through SimpleFIN), cleans up the bank's names, merges near-duplicate amounts and leaves out one-offs, gas and groceries. Rename a suggestion or mark it Not a bill and it's remembered.
 - **Payday plan:** set your next payday in More > Paydays. Bills and payday plan shows what's due before then and covers it from loose cash in one tap. On payday, Fill to plan pays bills first, soonest due first, and splits big bills like rent across the paychecks before they're due.
-- **Look:** tap or pull down the small tab at the top of the screen for a shelf with day and night (auto follows your phone; hold to go back to auto), themes (Classic green, Kraft paper, Night ledger, Fresh mint, each with a night version), Simple mode (flat colors, no shadows, bigger text) and sound. Money going into an envelope sparkles and clinks, a covered bill gets a bigger burst, and buttons press in and spring back. Sounds are low, soft and warm, made to stay pleasant when you hear them all day.
-- **Charges to sort:** after a bank file or live update comes in, each new charge waits for a tap on the envelope it came out of, and each deposit can become a payday or loose cash. If you already logged a matching spend by hand, it offers to match them so nothing counts twice. Undo puts an entry back in the pile.
+- **Look:** tap or pull down the small tab at the top of the screen for a shelf with day and night (auto follows your phone; hold to go back to auto), themes (Classic green, Kraft paper, Night ledger, Fresh mint, each with a night version), Simple mode (flat colors, no shadows, bigger text), layout (Cards, or a File box where envelopes stand like tabbed folders so about twice as many fit; tap one to pull it up) and sound. Money going into an envelope sparkles and clinks, a covered bill gets a bigger burst, and buttons press in and spring back. Sounds are low, soft and warm, made to stay pleasant when you hear them all day.
+- **Receipts to sort:** after a bank file or live update comes in, each new charge shows up as a paper receipt on a pile. Flick or drag it into the envelope it came out of, or tap the envelope, and each deposit can become a payday or loose cash. If you already logged a matching spend by hand, it offers to match them so nothing counts twice. Undo puts an entry back in the pile.
 - **Amounts:** every dollar amount opens a big keypad, and holding + or − keeps counting.
 - **Spend:** Coins drop out and the balance counts down. If an envelope is short, it offers to cover the gap from another envelope, just like grabbing cash from another envelope.
 - **Add and Move:** put loose cash or new money into an envelope, or move money between envelopes.
-- **History:** what came in and what was spent since the last payday, with an Undo on every entry.
+- **History:** a lined ledger page for each pay period, written in by hand, with a payday stamp at the top and what came in, what was spent and where it went at the bottom. Turn the page (swipe or the arrows) to see earlier pay periods. Tap any entry to undo it.
 - **More:** name, paydays, envelope order, passcode, sounds, calm animations, backup and restore.
 
 ## Hosting
