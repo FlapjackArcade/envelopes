@@ -2,7 +2,7 @@
    Nothing here talks to a server. All numbers are saved in this browser's own storage. */
 (() => {
 'use strict';
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const STORE_KEY = 'envelopes-state';
 const DB_NAME = 'envelopes-app';
 
@@ -39,7 +39,8 @@ const SOURCES = ['Paycheck','Side job','Tips','Gift','Other'];
 /* ---------------- state ---------------- */
 function blank() {
   return {v:1, setupDone:false, name:'', period:'biweekly', usualPay:0, cash:0, envelopes:[], tx:[], lastPayday:null,
-    settings:{sound:true, motion:'full', pin:null, lockAfter:60, hideTip:false}, createdAt:Date.now(), updatedAt:0};
+    bank:{bal:null, asOf:null, src:'', cap:true, tx:[], importedAt:null},
+    settings:{sound:true, motion:'full', pin:null, lockAfter:60, hideTip:false, favAmt:2000, startQuick:false}, createdAt:Date.now(), updatedAt:0};
 }
 function normalize(o) {
   const b = blank();
@@ -51,6 +52,13 @@ function normalize(o) {
     plan:Math.round(+e.plan || 0), bal:Math.round(+e.bal || 0), createdAt:e.createdAt || Date.now(), updatedAt:e.updatedAt || Date.now()}));
   s.tx = (Array.isArray(s.tx) ? s.tx : []).filter(t => t && t.id && t.kind);
   s.cash = Math.round(+s.cash || 0);
+  const bk = Object.assign(blank().bank, o.bank && typeof o.bank === 'object' ? o.bank : {});
+  bk.bal = bk.bal == null || !isFinite(+bk.bal) ? null : Math.round(+bk.bal);
+  bk.cap = bk.cap !== false;
+  bk.tx = (Array.isArray(bk.tx) ? bk.tx : []).filter(t => t && t.d && isFinite(+t.amt)).slice(0, 300)
+    .map(t => ({k:String(t.k || ''), d:String(t.d).slice(0, 10), amt:Math.round(+t.amt), desc:maskDigits(String(t.desc || '')).slice(0, 80)}));
+  s.bank = bk;
+  if (![500, 1000, 2000, 5000].includes(s.settings.favAmt)) s.settings.favAmt = 2000;
   return s;
 }
 let S = blank();
@@ -61,6 +69,32 @@ const nameOf = (id, t) => id === 'loose' ? 'Loose cash' : (env(id)?.name || t?.n
 const emojiOf = (id, t) => id === 'loose' ? '💵' : (env(id)?.emoji || t?.names?.[id]?.[1] || '✉️');
 const snap = ids => Object.fromEntries(ids.filter(i => i && i !== 'loose').map(i => [i, [nameOf(i), emojiOf(i)]]));
 const totalInEnv = () => S.envelopes.reduce((a, e) => a + e.bal, 0);
+
+/* ---------------- bank balance (typed in or read from a bank file, never sent anywhere) ---------------- */
+const maskDigits = s => s.replace(/\d[\d\s-]{2,}\d/g, m => (m.replace(/\D/g, '').length >= 4 ? '••••' : m));
+const bankSet = () => S.bank.bal != null;
+const spentSinceBank = () => { const t0 = S.bank.asOf ? Date.parse(S.bank.asOf) : 0; return S.tx.filter(t => !t.undone && t.kind === 'spend' && Date.parse(t.at) > t0).reduce((a, t) => a + t.amt, 0); };
+const bankNow = () => bankSet() ? S.bank.bal - spentSinceBank() : null;
+const inApp = () => totalInEnv() + S.cash;
+const bankCapOn = () => bankSet() && S.bank.cap;
+const bankFree = () => bankCapOn() ? Math.max(0, bankNow() - inApp()) : Infinity;
+/* split an add into loose cash first, then new money, and say how much the bank allows */
+function planAdd(amt, useLoose) {
+  const fromLoose = useLoose ? Math.min(S.cash, amt) : 0, free = bankFree();
+  return {fromLoose, extra:amt - fromLoose, max:(useLoose ? S.cash : 0) + free, over:amt - fromLoose > free, free};
+}
+function bankWarnHTML(free, max) {
+  return `<div class="bankwarn"><div class="bw-ico">🏦</div><div class="bw-t">Whoa, the bank says no!</div>
+    <div class="bw-s">${free > 0 ? `Your bank only has ${fmt(free)} that isn't in an envelope yet.` : `Every dollar in your bank is already in an envelope.`}</div>
+    <div class="bw-b">${max > 0 ? `<button type="button" data-bw="use">Use ${fmt(max)}</button>` : ''}<button type="button" data-bw="bank">Update my bank balance</button></div></div>`;
+}
+function bindBankWarn(slot, onUse) {
+  slot.onclick = ev => { const b = ev.target.closest('[data-bw]'); if (!b) return; sfx('tap'); if (b.dataset.bw === 'use') onUse(); else closeSheet().then(bankSheet); };
+}
+function showBankWarn(slot, free, max, onUse) {
+  const had = !!slot.firstElementChild; slot.innerHTML = bankWarnHTML(free, max); bindBankWarn(slot, onUse);
+  if (!had) { sfx('error'); if (!calm()) cls(slot.firstElementChild, 'shake', 500); }
+}
 
 /* ---------------- storage (IndexedDB, with a localStorage copy) ---------------- */
 let dbp = null;
@@ -295,6 +329,50 @@ function renderHeader() {
   countTo($('#looseVal'), S.cash);
   const n = S.cash > 0 ? clamp(Math.ceil(S.cash / 5000), 1, 5) : 0;
   $('#looseStack').innerHTML = Array.from({length:n}, (_, i) => `<div class="mini" style="top:${10 - i * 3}px;left:${i * 2}px;transform:rotate(${(i % 2 ? 1 : -1) * (2 + i)}deg)"></div>`).join('');
+  const bb = $('#bankBtn');
+  if (bb) {
+    if (!bankSet()) { bb.className = 'bankchip add'; bb.innerHTML = `<span>🏦</span><b>Add your bank balance</b><i>so envelopes can't go over it ›</i>`; }
+    else {
+      const left = bankNow() - inApp();
+      bb.className = 'bankchip' + (left < 0 ? ' neg' : '');
+      bb.innerHTML = `<span>🏦</span><b>Bank ${fmt(bankNow())}</b><i>${left < 0 ? `Envelopes are ${fmt(-left)} over ⚠️` : left ? `${fmt(left)} not in envelopes yet` : 'Every dollar has a job 🙌'}</i>`;
+    }
+  }
+  renderFavs();
+}
+/* favorites strip: the envelopes you use most, each with a one-tap + button */
+function favIds() {
+  const since = Date.now() - 45 * 864e5, n = {};
+  S.tx.forEach(t => { if (t.undone || t.kind === 'payday' || Date.parse(t.at) < since) return; [t.from, t.to].forEach(id => { if (id && id !== 'loose' && env(id)) n[id] = (n[id] || 0) + 1; }); });
+  let ids = Object.keys(n).sort((a, b) => n[b] - n[a]);
+  ids = ids.concat(S.envelopes.filter(e => !ids.includes(e.id)).sort((a, b) => b.plan - a.plan).map(e => e.id));
+  return ids.slice(0, 4);
+}
+function renderFavs() {
+  const f = $('#favs'); if (!f) return;
+  if (S.envelopes.length < 2) { f.innerHTML = ''; return; }
+  const add = '+' + fmt(S.settings.favAmt).replace('.00', '');
+  f.innerHTML = `<div class="favs-h">Favorites <span>tap ${add} to drop money in</span></div><div class="favs-row">${favIds().map(id => { const e = env(id);
+    return `<div class="fav" data-id="${id}" style="--c:${e.color}"><button type="button" class="fv-main" data-fav="open"><span class="fe">${e.emoji}</span><span class="fn">${esc(e.name)}</span><span class="fb${e.bal < 0 ? ' neg' : ''}">${fmt(e.bal)}</span></button><button type="button" class="fv-add" data-fav="add" aria-label="Add ${fmt(S.settings.favAmt)} to ${esc(e.name)}">${add}</button></div>`; }).join('')}</div>`;
+}
+const favEl = id => $$('#favs .fav').find(el => el.dataset.id === id);
+function favAdd(id) {
+  if (busy || !env(id)) return;
+  const p = planAdd(S.settings.favAmt, true), amt = Math.min(S.settings.favAmt, p.max);
+  if (amt <= 0) { sfx('error'); cls(favEl(id), 'shake', 500); toast('🏦 The bank says no! Every dollar there is already in an envelope.', 3500); return; }
+  const fromLoose = Math.min(S.cash, amt), extra = amt - fromLoose;
+  run(async () => {
+    const txs = [], el = favEl(id), to = el ? center(el) : {x:innerWidth / 2, y:200};
+    if (fromLoose > 0) txs.push(doMove('loose', id, fromLoose, 'Quick add'));
+    if (extra > 0) txs.push(doIncome(id, extra, 'Quick add'));
+    sfx('swish');
+    await Promise.all([0, 1, 2].map(k => fly(fromLoose > 0 ? center($('#looseBtn')) : {x:to.x, y:innerHeight + 20}, to, {delay:k * 90, dur:520})));
+    sfx('coin'); popText(to, '+' + fmt(amt), 'in');
+    renderHeader(); refreshEnv(id); cls(favEl(id), 'bump', 500);
+    toast(amt < S.settings.favAmt ? `Added ${fmt(amt)} to ${nameOf(id)}, all the bank had left` : `Added ${fmt(amt)} to ${nameOf(id)}`, 4500, {label:'Undo', fn:() => {
+      if (busy) return; txs.slice().reverse().forEach(t => undoTx(t)); renderHeader(); refreshEnv(id); sfx('swish'); toast('Took it back ↩️');
+    }});
+  });
 }
 function renderGrid(enterAll = false) {
   const g = $('#envGrid');
@@ -378,7 +456,7 @@ function amountPad({title = 'How much?', value = 0, hint = '', presets = [], max
     const paint = pop => {
       const over = max != null && c > max;
       setBig(big, c, pop); big.classList.toggle('fresh', fresh && !over); big.classList.toggle('over', over);
-      sub.textContent = over ? `That's more than the ${fmt(max)} there is` : fresh ? 'Type to replace it, or ⌫ to change it' : hint;
+      sub.textContent = over ? `That's more than the ${fmt(max)} there is` : fresh ? (hint ? hint + ' Type to replace it.' : 'Type to replace it, or ⌫ to change it') : hint;
       $('[data-p="done"]', P).disabled = over;
     };
     paint(false);
@@ -567,6 +645,7 @@ function quickFlow(id) {
     <div class="qgo"><button class="btn red" id="qSpend" disabled>🛍️ Spend</button><button class="btn" id="qAdd" disabled>💵 Add</button></div>
     ${S.cash > 0 ? `<div class="qsrc"><span>Add from</span><div class="seg" id="qSrc"><button data-s="loose">Loose cash</button><button data-s="new">New money</button></div></div>` : ''}
     <div class="sub qnote" id="qSrcNote"></div>
+    <div id="bwSlot"></div>
     <label class="field"><span>Note (optional)</span><input id="kNote" maxlength="60" placeholder="Walmart, gas station, tips…" autocomplete="off"></label>
     <div id="kCover"></div>
     <button class="link" id="qMore">Move, edit or see history for ${esc(e.name)} ›</button>`);
@@ -579,9 +658,12 @@ function quickFlow(id) {
     $('#qSrcNote', sh).textContent = !amt ? '' : src === 'new' ? 'Add counts as new money coming in' : fromLoose < amt ? `Add uses all ${fmt(S.cash)} of loose cash, and ${fmt(amt - fromLoose)} counts as new money` : `Add takes it from loose cash (${fmt(S.cash)} there)`;
     $('#qSpend', sh).disabled = $('#qAdd', sh).disabled = !amt;
     $('#kCover', sh).innerHTML = '';
+    const p = planAdd(amt, src === 'loose');
+    $('#qAdd', sh).disabled = !amt || p.over;
+    if (amt && p.over) showBankWarn($('#bwSlot', sh), p.free, p.max, () => kq.set(p.max)); else $('#bwSlot', sh).innerHTML = '';
   };
   $('#qSrc', sh)?.addEventListener('click', ev => { const b = ev.target.closest('button'); if (b) { src = b.dataset.s; sfx('tap'); upd(); } });
-  bindKeypad(sh, (c, pop) => { amt = c; setBig($('#kAmt', sh), c, pop); upd(); });
+  const kq = bindKeypad(sh, (c, pop) => { amt = c; setBig($('#kAmt', sh), c, pop); upd(); });
   $('#qSpend', sh).addEventListener('click', () => trySpend(sh, id, amt, $('#kNote', sh).value.trim()));
   $('#qAdd', sh).addEventListener('click', () => {
     const note = $('#kNote', sh).value.trim(), fromLoose = src === 'loose' ? Math.min(S.cash, amt) : 0, extra = amt - fromLoose;
@@ -602,18 +684,21 @@ function addFlow(id) {
     <div class="bigamt" id="kAmt">$0.00</div><div class="sub" id="kSub"></div>
     ${keypadHTML()}${quickHTML([500, 1000, 2000, 5000])}
     <div id="aNoteWrap"><label class="field"><span>Where's it from? (optional)</span><input id="kNote" maxlength="60" placeholder="Tips, side job, birthday money…" autocomplete="off"></label></div>
+    <div id="bwSlot"></div>
     <button class="btn" id="kGo" disabled>Put it in</button>`);
-  let amt = 0;
+  let amt = 0, ka = null;
   const upd = () => {
     $$('#aSrc button', sh).forEach(b => b.classList.toggle('on', b.dataset.s === src));
     $('#aNoteWrap', sh).classList.toggle('hidden', src === 'loose');
     const over = src === 'loose' && amt > S.cash;
     $('#kAmt', sh).classList.toggle('over', over);
     $('#kSub', sh).textContent = src === 'loose' ? (over ? `Loose cash only has ${fmt(S.cash)}` : `Loose cash has ${fmt(S.cash)}`) : 'Extra money coming in';
-    $('#kGo', sh).disabled = !amt || over;
+    const p = planAdd(amt, false), capped = src === 'new' && amt && p.over;
+    $('#kGo', sh).disabled = !amt || over || capped;
+    if (capped) showBankWarn($('#bwSlot', sh), p.free, p.free, () => ka.set(p.free)); else $('#bwSlot', sh).innerHTML = '';
   };
   $('#aSrc', sh)?.addEventListener('click', ev => { const b = ev.target.closest('button'); if (b) { src = b.dataset.s; sfx('tap'); upd(); } });
-  bindKeypad(sh, (c, pop) => { amt = c; setBig($('#kAmt', sh), c, pop); upd(); });
+  ka = bindKeypad(sh, (c, pop) => { amt = c; setBig($('#kAmt', sh), c, pop); upd(); });
   $('#kGo', sh).addEventListener('click', () => {
     const note = $('#kNote', sh).value.trim();
     closeSheet().then(() => run(async () => {
@@ -699,9 +784,16 @@ function paydayFlow() {
     <div class="chips" id="pSrc">${SOURCES.map(s => `<button class="chip${s === note ? ' on' : ''}">${s}</button>`).join('')}</div>
     <div class="bigamt" id="kAmt" style="margin-top:12px">$0.00</div><div class="sub" id="kSub">How much came in?</div>
     ${keypadHTML()}
+    <div id="bwSlot"></div>
     <button class="btn gold" id="pNext" disabled>Split it up 👉</button>`);
   $('#pSrc', sh).addEventListener('click', ev => { const b = ev.target.closest('.chip'); if (!b) return; note = b.textContent; sfx('tap'); $$('#pSrc .chip', sh).forEach(c => c.classList.toggle('on', c === b)); });
-  bindKeypad(sh, (c, pop) => { total = c; setBig($('#kAmt', sh), c, pop); $('#pNext', sh).disabled = !c; }, S.usualPay || 0);
+  const slot = $('#bwSlot', sh);
+  const kp = bindKeypad(sh, (c, pop) => {
+    total = c; setBig($('#kAmt', sh), c, pop);
+    const free = bankFree(), over = c > free;
+    $('#kAmt', sh).classList.toggle('over', over); $('#pNext', sh).disabled = !c || over;
+    if (over) showBankWarn(slot, free, free, () => kp.set(free)); else slot.innerHTML = '';
+  }, S.usualPay || 0);
   $('#pNext', sh).addEventListener('click', () => splitStep(total, note));
 }
 function fillToPlan(total) {
@@ -852,6 +944,10 @@ function renderMore() {
     <button class="set" data-a="name"><span class="si">👋</span>Your name<span class="sv">${esc(S.name || 'Add')}</span></button>
     <button class="set" data-a="period"><span class="si">📅</span>Paydays<span class="sv">${PERIODS[S.period]}${S.usualPay ? ' · ' + fmt(S.usualPay) : ''}</span></button>
     <button class="set" data-a="envs"><span class="si">✉️</span>Envelopes<span class="sv">${S.envelopes.length} · ${fmt(S.envelopes.reduce((a, e) => a + e.plan, 0))} a payday</span></button>
+    <button class="set" data-a="bank"><span class="si">🏦</span>Bank balance<span class="sv">${bankSet() ? fmt(bankNow()) : 'Not set'}</span></button>
+    <div class="grp">Quick add</div>
+    <button class="set" data-a="favamt"><span class="si">⭐</span>Favorites + button<span class="sv">${fmt(S.settings.favAmt).replace('.00', '')}</span></button>
+    <button class="set" data-a="startq"><span class="si">🚀</span>When I open the app<span class="sv">${S.settings.startQuick ? 'Show Quick add' : 'Show envelopes'}</span></button>
     <div class="grp">Lock</div>
     <button class="set" data-a="pin"><span class="si">🔒</span>Passcode<span class="sv">${pin ? 'On' : 'Off'}</span></button>
     ${pin ? `<button class="set" data-a="lockafter"><span class="si">⏱️</span>Lock after<span class="sv">${S.settings.lockAfter === 0 ? 'Right away' : S.settings.lockAfter === 60 ? '1 minute' : '5 minutes'}</span></button>` : ''}
@@ -883,6 +979,9 @@ $('#moreBody').addEventListener('click', ev => {
   else if (a === 'restore') $('#restoreFile').click();
   else if (a === 'update') checkUpdate();
   else if (a === 'erase') eraseSheet();
+  else if (a === 'bank') bankSheet();
+  else if (a === 'favamt') { const o = [500, 1000, 2000, 5000]; S.settings.favAmt = o[(o.indexOf(S.settings.favAmt) + 1) % o.length]; save(); renderMore(); renderFavs(); }
+  else if (a === 'startq') { S.settings.startQuick = !S.settings.startQuick; save(); renderMore(); if (S.settings.startQuick) toast('Next time you open the app, Quick add pops up 🚀', 3200); }
 });
 $('#moreBody').addEventListener('change', ev => { if (ev.target.id === 'restoreFile' && ev.target.files[0]) readBackup(ev.target.files[0]).finally(() => { ev.target.value = ''; }); });
 
@@ -961,7 +1060,7 @@ function askPin(title) {
     cancel.onclick = () => { L.classList.add('hidden'); res(null); }; L.appendChild(cancel);
   });
 }
-let locked = false;
+let locked = false, wantQuick = false;
 function showLock() {
   if (!S.settings.pin || locked) return;
   locked = true; closeSheet();
@@ -972,6 +1071,7 @@ function showLock() {
     if (!calm()) await L.animate([{opacity:1, transform:'scale(1)'}, {opacity:0, transform:'scale(1.08)'}], {duration:280, easing:'ease-in', fill:'both'}).finished;
     L.classList.add('hidden'); L.getAnimations().forEach(a => a.cancel());
     renderAll(true); maybeReload();
+    if (wantQuick) { wantQuick = false; setTimeout(quickPick, 350); }
     return true;
   }, S.name ? `Hi ${esc(S.name)}, type your code` : 'Type your code');
   const f = document.createElement('button'); f.className = 'lk-forgot'; f.textContent = 'Forgot your code?';
@@ -985,8 +1085,10 @@ let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { hiddenAt = Date.now(); saveNow(); if (S.settings.pin && S.settings.lockAfter === 0 && S.setupDone) showLock(); }
   else {
-    if (S.settings.pin && S.setupDone && hiddenAt && Date.now() - hiddenAt >= S.settings.lockAfter * 1000) showLock();
-    if (!locked) renderHeader();
+    const away = hiddenAt ? Date.now() - hiddenAt : 0;
+    if (S.setupDone && S.settings.startQuick && away >= 5 * 60000) wantQuick = true;
+    if (S.settings.pin && S.setupDone && hiddenAt && away >= S.settings.lockAfter * 1000) showLock();
+    if (!locked) { renderHeader(); if (wantQuick) { wantQuick = false; if (!sheetOpen && !busy) setTimeout(quickPick, 300); } }
     swReg?.update().catch(() => {});
   }
 });
@@ -1125,6 +1227,13 @@ $('#tabs').addEventListener('click', ev => { const b = ev.target.closest('button
 $('#paydayBtn').addEventListener('click', () => paydayFlow());
 $('#addEnvBtn').addEventListener('click', () => editEnv(null));
 $('#looseBtn').addEventListener('click', () => { if (Date.now() < skipClickUntil) return; openAccount('loose'); });
+$('#bankBtn').addEventListener('click', () => { if (!busy) bankSheet(); });
+$('#favs').addEventListener('click', ev => {
+  const b = ev.target.closest('[data-fav]'); if (!b || busy) return;
+  const id = b.closest('.fav').dataset.id;
+  if (b.dataset.fav === 'add') favAdd(id); else { sfx('flap'); quickFlow(id); }
+});
+$('#favs').addEventListener('contextmenu', ev => ev.preventDefault());
 $('#envGrid').addEventListener('click', ev => {
   if (ev.target.closest('[data-a="hidetip"]')) { S.settings.hideTip = true; save(); renderGrid(); return; }
   const el = ev.target.closest('.env'); if (!el || busy || Date.now() < skipClickUntil) return;
@@ -1155,7 +1264,7 @@ function startPour() {
   const h = hold; if (!h) return;
   const e = env(h.id);
   if (!e || busy || sheetOpen || locked) { hold = null; return; }
-  busy = true; h.pouring = true; h.base = e.bal; h.loose = S.cash;
+  busy = true; h.pouring = true; h.base = e.bal; h.loose = S.cash; h.max = S.cash + bankFree();
   h.el.classList.add('open', 'pouring'); sfx('flap');
   try { navigator.vibrate && navigator.vibrate(12); } catch (x) {}
   h.bubble = document.createElement('div'); h.bubble.className = 'pour-bubble'; fx().appendChild(h.bubble);
@@ -1165,7 +1274,12 @@ function startPour() {
 }
 function pourTick() {
   const h = hold; if (!h || !h.pouring) return;
-  const step = pourStep(h.n), usingLoose = h.total < h.loose;
+  const step = Math.min(pourStep(h.n), h.max - h.total), usingLoose = h.total < h.loose;
+  if (step <= 0) {
+    h.bubble.innerHTML = h.total ? `+${fmt(h.total)}<small>🏦 that's all the bank has</small>` : `🏦 Bank says no!<small>Every dollar is already in an envelope</small>`;
+    h.bubble.classList.add('capped'); sfx('error'); cls(h.el, 'shake', 500); try { navigator.vibrate && navigator.vibrate([20, 40, 20]); } catch (x) {}
+    return;
+  }
   h.total += step; h.n++;
   const fromLoose = Math.min(h.loose, h.total), e = env(h.id);
   $('.amt', h.el).textContent = fmt(h.base + h.total);
@@ -1183,6 +1297,7 @@ function pourTick() {
 function finishPour() {
   const h = hold; hold = null; if (!h) return;
   clearTimeout(h.t); skipClickUntil = Date.now() + 700;
+  if (!h.total) { h.bubble.remove(); h.el.classList.remove('pouring', 'open'); renderHeader(); busy = false; maybeReload(); return; }
   const amt = h.total, fromLoose = Math.min(h.loose, amt, S.cash), extra = amt - fromLoose, txs = [];
   if (fromLoose > 0) txs.push(doMove('loose', h.id, fromLoose, 'Quick add'));
   if (extra > 0) txs.push(doIncome(h.id, extra, 'Quick add'));
@@ -1277,6 +1392,149 @@ function endDrag(cancelled) {
   });
 }
 
+/* ---------------- Quick add: type an amount, tap an envelope ---------------- */
+function quickPick() {
+  if (busy || locked || sheetOpen || !S.envelopes.length) return;
+  let amt = 0;
+  const sh = openSheet(`<h2>Quick add 💸</h2>
+    <div class="bigamt" id="kAmt">$0.00</div><div class="sub" id="kSub"></div>
+    ${keypadHTML()}${quickHTML([500, 1000, 2000, 5000])}
+    <div id="bwSlot"></div>
+    <h3>Then tap an envelope</h3>
+    <div class="pickgrid" id="qpGrid">${S.envelopes.map(e => `<button type="button" class="pick" data-id="${e.id}" style="--c:${e.color}"><span class="pe">${e.emoji}</span><span class="pn">${esc(e.name)}</span><span class="pb">${fmt(e.bal)}</span></button>`).join('')}</div>`);
+  const upd = () => {
+    const p = planAdd(amt, true);
+    $('#kSub', sh).textContent = !amt ? (S.cash > 0 ? `Comes out of loose cash first (${fmt(S.cash)} there)` : 'Counts as new money coming in') : p.fromLoose >= amt ? 'From loose cash' : p.fromLoose ? `${fmt(p.fromLoose)} from loose cash, ${fmt(p.extra)} new money` : 'New money coming in';
+    $('#qpGrid', sh).classList.toggle('ready', !!amt && !p.over);
+    if (amt && p.over) showBankWarn($('#bwSlot', sh), p.free, p.max, () => k.set(p.max)); else $('#bwSlot', sh).innerHTML = '';
+  };
+  const k = bindKeypad(sh, (c, pop) => { amt = c; setBig($('#kAmt', sh), c, pop); upd(); });
+  $('#qpGrid', sh).addEventListener('click', ev => {
+    const b = ev.target.closest('.pick'); if (!b) return;
+    const p = planAdd(amt, true);
+    if (!amt) { sfx('error'); cls($('#kAmt', sh), 'shake', 500); $('#kSub', sh).textContent = 'Type an amount first 👆'; return; }
+    if (p.over) { sfx('error'); cls($('#bwSlot', sh).firstElementChild, 'shake', 500); return; }
+    const id = b.dataset.id, a = amt;
+    cls(b, 'bump', 400);
+    closeSheet().then(() => run(async () => {
+      if (view !== 'env') { setView('env'); await wait(100); }
+      if (p.fromLoose > 0) { doMove('loose', id, p.fromLoose, 'Quick add'); await animateMove('loose', id, p.fromLoose); }
+      if (p.extra > 0) { doIncome(id, p.extra, 'Quick add'); await animateIncome(id, p.extra); }
+      toast(`Added ${fmt(a)} to ${nameOf(id)}`);
+    }));
+  });
+}
+
+/* ---------------- bank sheet ---------------- */
+function bankAsOf() {
+  if (!S.bank.asOf) return '';
+  const d = new Date(S.bank.asOf), when = d.toLocaleDateString('en-US', {month:'short', day:'numeric'}) + ', ' + d.toLocaleTimeString('en-US', {hour:'numeric', minute:'2-digit'});
+  const sp = spentSinceBank();
+  return `${S.bank.src === 'file' ? 'From your bank file' : 'You typed it'} on ${when}` + (sp ? `. Minus ${fmt(sp)} you've spent here since then.` : '');
+}
+function bankTxHTML(list) {
+  return `<div class="banktx">${list.map(t => `<div class="btx"><span class="bd">${esc(new Date(t.d + 'T12:00:00').toLocaleDateString('en-US', {month:'short', day:'numeric'}))}</span><span class="bn">${esc(t.desc || (t.amt > 0 ? 'Deposit' : 'Payment'))}</span><b class="${t.amt > 0 ? 'in' : ''}">${t.amt > 0 ? '+' : '-'}${fmt(Math.abs(t.amt))}</b></div>`).join('')}</div>`;
+}
+function bankSheet() {
+  if (busy) return;
+  const set = bankSet(), left = set ? bankNow() - inApp() : 0;
+  const sh = openSheet(`<h2>🏦 Your bank</h2>
+    ${set ? `<div class="bigamt" id="bAmt">${fmt(bankNow())}</div><div class="sub">${esc(bankAsOf())}</div>
+      <div class="bankcmp"><div><b>${fmt(inApp())}</b><span>In envelopes and loose cash</span></div><div class="${left < 0 ? 'neg' : ''}"><b>${fmt(left)}</b><span>${left < 0 ? 'More than the bank has ⚠️' : 'In the bank, not in envelopes yet'}</span></div></div>`
+    : `<div class="bankhero">🏦</div><p class="note" style="text-align:center">Tell me what's in your checking account, and I'll stop you from putting more into envelopes than the bank really has. It stays on this phone.</p>`}
+    <div class="row"><button class="btn" id="bType" style="flex:1">✏️ Type my balance</button><button class="btn ghost" id="bFile" style="flex:1">📄 Bring in a bank file</button></div>
+    <input type="file" id="bankFile" class="hidden">
+    ${set ? `<button class="set light" id="bCap"><span class="si">🛑</span>Keep envelopes under my bank balance<span class="sv">${S.bank.cap ? 'On' : 'Off'}</span></button>` : ''}
+    <details class="how"><summary>How to get the file from Wells Fargo</summary>
+      <ol><li>Sign in at wellsfargo.com in Safari (the download is on the website).</li>
+      <li>Open your checking account and pick <b>Download Account Activity</b>.</li>
+      <li>Pick the dates, then <b>Quicken (.qfx)</b> to bring in your balance and activity, or <b>Comma delimited (.csv)</b> for just the activity.</li>
+      <li>Save it to Files, then tap <b>Bring in a bank file</b> here.</li></ol>
+      <p>The file shows posted activity, so it's newer than your monthly PDF statement. Charges still pending won't be in it yet. The file is read on this phone and never sent anywhere, and account numbers are left out.</p></details>
+    ${S.bank.tx.length ? `<h3>From your bank file</h3>${bankTxHTML(S.bank.tx.slice(0, 40))}` : ''}
+    ${set || S.bank.tx.length ? `<button class="link red" id="bForget">Forget my bank info</button>` : ''}`);
+  $('#bType', sh).addEventListener('click', () => amountPad({title:'Checking balance right now', value:S.bank.bal || 0, hint:'Use the available balance from your Wells Fargo app'}).then(v => {
+    if (v == null) return;
+    Object.assign(S.bank, {bal:v, asOf:new Date().toISOString(), src:'typed'}); save(); renderHeader(); sfx('chaching'); bankSheet();
+  }));
+  $('#bFile', sh).addEventListener('click', () => $('#bankFile', sh).click());
+  $('#bankFile', sh).addEventListener('change', ev => { const f = ev.target.files[0]; if (f) importBankFile(f).finally(() => { ev.target.value = ''; }); });
+  $('#bCap', sh)?.addEventListener('click', () => { S.bank.cap = !S.bank.cap; save(); sfx('tap'); bankSheet(); toast(S.bank.cap ? 'Envelopes stay under your bank balance 🛑' : 'Bank limit is off'); });
+  $('#bForget', sh)?.addEventListener('click', ev => {
+    const b = ev.target;
+    if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Yes, forget my bank balance and activity'; sfx('error'); return; }
+    S.bank = blank().bank; save(); renderHeader(); closeSheet(); toast('Bank info forgotten');
+  });
+}
+function readText(file) {
+  if (file.text) return file.text();
+  return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.onerror = () => rej(r.error); r.readAsText(file); });
+}
+function csvRows(text) {
+  const rows = []; let row = [], cur = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += c; }
+    else if (c === '"') q = true;
+    else if (c === ',') { row.push(cur); cur = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(cur); rows.push(row); row = []; cur = ''; }
+    else cur += c;
+  }
+  if (cur || row.length) { row.push(cur); rows.push(row); }
+  return rows.filter(r => r.some(x => x.trim()));
+}
+function isoDate(s) {
+  let m = String(s).trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
+  if (m) { const y = m[3].length === 2 ? '20' + m[3] : m[3]; return `${y}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`; }
+  m = String(s).trim().match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[1]}-${m[2]}-${m[3]}` : null;
+}
+const toCents = s => { const t = String(s).replace(/[$,\s]/g, ''), neg = /^\(.*\)$/.test(t) || t.startsWith('-'), n = parseFloat(t.replace(/[()\-+]/g, '')); return isFinite(n) ? Math.round(n * 100) * (neg ? -1 : 1) : null; };
+function parseBankFile(text) {
+  if (/<OFX>|OFXHEADER|<STMTTRN>/i.test(text)) {
+    const tag = (blk, t) => { const m = blk.match(new RegExp('<' + t + '>([^<\\r\\n]*)', 'i')); return m ? m[1].trim() : ''; };
+    const ofxDate = v => { const m = String(v).match(/^(\d{4})(\d{2})(\d{2})(\d{2})?(\d{2})?/); return m ? {d:`${m[1]}-${m[2]}-${m[3]}`, at:new Date(+m[1], m[2] - 1, +m[3], +(m[4] || 12), +(m[5] || 0)).toISOString()} : null; };
+    const tx = (text.match(/<STMTTRN>[\s\S]*?(?=<\/STMTTRN>|<STMTTRN>|<\/BANKTRANLIST>)/gi) || []).map(b => {
+      const d = ofxDate(tag(b, 'DTPOSTED')), amt = toCents(tag(b, 'TRNAMT'));
+      const desc = [tag(b, 'NAME'), tag(b, 'MEMO')].filter(Boolean).join(' · ');
+      return d && amt != null ? {k:tag(b, 'FITID') || `${d.d}|${amt}|${desc}`, d:d.d, amt, desc} : null;
+    }).filter(Boolean);
+    const avail = text.match(/<AVAILBAL>[\s\S]*?(?=<\/AVAILBAL>|<\/STMTRS>|$)/i), ledger = text.match(/<LEDGERBAL>[\s\S]*?(?=<\/LEDGERBAL>|<AVAILBAL>|<\/STMTRS>|$)/i);
+    const blk = (avail && tag(avail[0], 'BALAMT')) ? avail[0] : ledger ? ledger[0] : '';
+    const bal = blk ? toCents(tag(blk, 'BALAMT')) : null, asOf = blk ? ofxDate(tag(blk, 'DTASOF')) : null;
+    return {kind:'qfx', tx, bal, asOf:asOf ? asOf.at : null};
+  }
+  const rows = csvRows(text); if (!rows.length) return null;
+  let di = 0, ai = 1, xi = 4, start = 0;
+  const h = rows[0].map(x => x.trim().toLowerCase());
+  if (!isoDate(rows[0][0] || '')) {
+    const f = re => h.findIndex(x => re.test(x));
+    di = f(/date/); ai = f(/^amount|amount$/); xi = f(/desc|memo|payee|name/); start = 1;
+    if (di < 0 || ai < 0) return null;
+  }
+  const tx = rows.slice(start).map(r => {
+    const d = isoDate(r[di] || ''), amt = toCents(r[ai] || '');
+    const desc = (xi >= 0 && r[xi] != null ? r[xi] : r.slice(2).filter(x => x && x !== '*').pop() || '').trim();
+    return d && amt != null ? {k:`${d}|${amt}|${desc}`, d, amt, desc} : null;
+  }).filter(Boolean);
+  return tx.length ? {kind:'csv', tx, bal:null, asOf:null} : null;
+}
+async function importBankFile(file) {
+  let res = null;
+  try { if (file.size > 5e6) throw 0; res = parseBankFile(await readText(file)); } catch (e) { res = null; }
+  if (!res || (!res.tx.length && res.bal == null)) { sfx('error'); toast("That doesn't look like a bank activity file. Try the .qfx or .csv download.", 4200); return; }
+  const have = new Set(S.bank.tx.map(t => t.k));
+  const fresh = res.tx.filter(t => !have.has(t.k)).map(t => ({...t, desc:maskDigits(t.desc).slice(0, 80)}));
+  S.bank.tx = fresh.concat(S.bank.tx).sort((a, b) => b.d.localeCompare(a.d)).slice(0, 300);
+  S.bank.importedAt = new Date().toISOString();
+  const dates = res.tx.map(t => t.d).sort(), range = dates.length ? ` from ${fmtDay(dates[0])} to ${fmtDay(dates[dates.length - 1])}` : '';
+  if (res.bal != null) { Object.assign(S.bank, {bal:res.bal, asOf:res.asOf || new Date().toISOString(), src:'file'}); save(); renderHeader(); sfx('chaching'); if (!calm()) confetti(50); toast(`Got your balance (${fmt(res.bal)}) and ${res.tx.length} bank entries${range} 🏦`, 4200); bankSheet(); return; }
+  save(); sfx('pop');
+  const v = await amountPad({title:"What's your balance right now?", value:S.bank.bal || 0, hint:`Got ${res.tx.length} bank entries${range}. This file type doesn't include the balance.`});
+  if (v != null) { Object.assign(S.bank, {bal:v, asOf:new Date().toISOString(), src:'typed'}); save(); renderHeader(); sfx('chaching'); }
+  bankSheet();
+}
+const fmtDay = d => new Date(d + 'T12:00:00').toLocaleDateString('en-US', {month:'short', day:'numeric'});
+
 /* ---------------- updates (service worker) ---------------- */
 let swReg = null, pendingReload = false, reloading = false;
 function maybeReload() { if (pendingReload && !sheetOpen && !busy && !reloading) doReload(); }
@@ -1308,8 +1566,12 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
   try { localStorage.setItem('envelopes-version', VERSION); } catch (e) {}
   $('#paydayBtn').classList.toggle('gone', false);
   if (!S.setupDone) { renderHeader(); startWelcome(); return; }
+  const qs = new URLSearchParams(location.search);
+  if (qs.has('quick')) { try { history.replaceState(null, '', location.pathname); } catch (e) {} }
+  wantQuick = S.settings.startQuick || qs.has('quick');
   renderAll(true);
   if (S.settings.pin) showLock();
+  else if (wantQuick) { wantQuick = false; setTimeout(quickPick, 650); }
 })();
 
 // tiny hook for tests
