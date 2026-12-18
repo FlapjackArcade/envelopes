@@ -2,7 +2,8 @@
    Nothing here talks to a server. All numbers are saved in this browser's own storage. */
 (() => {
 'use strict';
-const VERSION = '1.9.0';
+const VERSION = '1.10.0-core.1';
+const Core = window.FlapjackCore;
 const STORE_KEY = 'envelopes-state';
 const DB_NAME = 'envelopes-app';
 
@@ -38,7 +39,7 @@ const SOURCES = ['Paycheck','Side job','Tips','Gift','Other'];
 
 /* ---------------- state ---------------- */
 function blank() {
-  return {v:1, setupDone:false, name:'', period:'biweekly', usualPay:0, cash:0, envelopes:[], tx:[], lastPayday:null, nextPayday:null, freshAt:null, billIgnore:[], billNames:{},
+  return {v:1, setupDone:false, name:'', period:'biweekly', usualPay:0, cash:0, envelopes:[], tx:[], lastPayday:null, nextPayday:null, freshAt:null, billIgnore:[], billNames:{}, core:null,
     bank:{bal:null, asOf:null, src:'', cap:true, tx:[], importedAt:null, sortFrom:null},
     settings:{sound:true, motion:'full', theme:'classic', mode:'auto', simple:false, pin:null, lockAfter:60, hideTip:false, hidePinTip:false, hideGuide:false, favAmt:2000, startQuick:false, layout:'cards'}, createdAt:Date.now(), updatedAt:0};
 }
@@ -63,6 +64,7 @@ function normalize(o) {
     .map(t => ({k:String(t.k || ''), d:String(t.d).slice(0, 10), amt:Math.round(+t.amt), desc:maskDigits(String(t.desc || '')).slice(0, 80), s:t.s === 'skip' ? 'skip' : '', m:t.m ? String(t.m) : ''}));
   bk.sortFrom = /^\d{4}-\d{2}-\d{2}$/.test(bk.sortFrom || '') ? bk.sortFrom : null;
   s.bank = bk;
+  if (Core) s.core = cleanPurchasePlan(o.core);
   if (![500, 1000, 2000, 5000].includes(s.settings.favAmt)) s.settings.favAmt = 2000;
   if (!THEMES.some(t => t[0] === s.settings.theme)) s.settings.theme = 'classic';
   if (!['auto', 'day', 'night'].includes(s.settings.mode)) s.settings.mode = 'auto';
@@ -368,6 +370,7 @@ function greet() {
   return h < 5 ? `Up late${n}? 🌙` : h < 12 ? `Good morning${n} ☀️` : h < 17 ? `Good afternoon${n} 🌤️` : `Good evening${n} 🌙`;
 }
 function renderHeader() {
+  renderPurchaseButton();
   $('#hello').textContent = greet();
   countTo($('#totalInEnv'), totalInEnv());
   countTo($('#looseVal'), S.cash);
@@ -470,7 +473,7 @@ function closeSheet() {
 $('#sheetBg').addEventListener('click', () => closeSheet());
 $('#sheet').addEventListener('click', e => { if (e.target.closest('[data-a="close"]')) closeSheet(); });
 let tStart = null;
-$('#sheet').addEventListener('touchstart', e => { const sh = $('#sheet'); tStart = sh.scrollTop <= 0 && !e.target.closest('input,.keypad,.split,.amtfield,.quick,.rcpt') ? e.touches[0].clientY : null; }, {passive:true});
+$('#sheet').addEventListener('touchstart', e => { const sh = $('#sheet'); tStart = sh.scrollTop <= 0 && !e.target.closest('input,textarea,select,.keypad,.split,.amtfield,.quick,.rcpt') ? e.touches[0].clientY : null; }, {passive:true});
 $('#sheet').addEventListener('touchend', e => { if (tStart != null && e.changedTouches[0].clientY - tStart > 110) closeSheet(); tStart = null; }, {passive:true});
 
 /* keypad */
@@ -1069,6 +1072,7 @@ function renderMore() {
     <button class="set" data-a="envs"><span class="si">✉️</span>Envelopes<span class="sv">${S.envelopes.length} · ${fmt(S.envelopes.reduce((a, e) => a + e.plan, 0))} a payday</span></button>
     <button class="set" data-a="bank"><span class="si">🏦</span>Bank balance<span class="sv">${bankSet() ? fmt(bankNow()) : 'Not set'}</span></button>
     <div class="grp">Bills</div>
+    ${Core ? '<button class="set" data-a="core"><span class="si">🧺</span>Check a purchase<span class="sv">Core 0.1 ›</span></button>' : ''}
     <button class="set" data-a="plan"><span class="si">🗓️</span>Bills and payday plan<span class="sv">${S.envelopes.filter(e => e.bill).length || 'None yet'}</span></button>
     <button class="set" data-a="findbills"><span class="si">🔎</span>Find bills in my bank activity</button>
     <button class="set" data-a="fresh"><span class="si">🌱</span>Fresh start<span class="sv">Match the bank</span></button>
@@ -1107,6 +1111,7 @@ $('#moreBody').addEventListener('click', ev => {
   else if (a === 'erase') eraseSheet();
   else if (a === 'bank') bankSheet();
   else if (a === 'plan') planSheet();
+  else if (a === 'core') purchaseSheet();
   else if (a === 'findbills') findBillsSheet();
   else if (a === 'fresh') freshSheet();
   else if (a === 'favamt') { const o = [500, 1000, 2000, 5000]; S.settings.favAmt = o[(o.indexOf(S.settings.favAmt) + 1) % o.length]; save(); renderMore(); renderFavs(); }
@@ -1714,6 +1719,209 @@ async function importBankFile(file) {
   if (v != null) { Object.assign(S.bank, {bal:v, asOf:new Date().toISOString(), src:'typed'}); save(); renderHeader(); sfx('chaching'); }
   afterImport();
 }
+
+/* Flapjack Core 0.1. A Basket export is an estimate, never a ledger entry. */
+function cleanPurchasePlan(p) {
+  const money = v => Number.isSafeInteger(v) && v >= 0 && v <= 1e12;
+  const w = p?.wait;
+  return {
+    trip:Core.normalizeState(p?.trip),
+    envelopeId:typeof p?.envelopeId === 'string' ? p.envelopeId : null,
+    reserved:money(p?.reserved) ? p.reserved : null,
+    cushion:money(p?.cushion) ? p.cushion : 0,
+    wait:w && money(w.price) && w.price > 0 && Number.isSafeInteger(w.at) && w.at > 0
+      ? {price:w.price, label:typeof w.label === 'string' ? w.label.slice(0, 48) : '', at:w.at,
+        // Signed difference after protecting the cushion, including a possible deficit.
+        after:Number.isSafeInteger(w.after) && w.after >= -4e12 && w.after <= 1e12 ? w.after : null} : null
+  };
+}
+function purchaseReady(wait) {
+  // Undo can leave lastPayday set. Require the accompanying live transaction too.
+  return !!wait && Date.parse(S.lastPayday) > wait.at &&
+    S.tx.some(t => t.kind === 'payday' && t.amt > 0 && !t.undone && Date.parse(t.at) > wait.at);
+}
+function renderPurchaseButton() {
+  if (!Core) return;
+  let b = $('#fcCheck');
+  if (!b) {
+    b = document.createElement('button');
+    b.type = 'button'; b.id = 'fcCheck'; b.className = 'set fc-launch';
+    b.addEventListener('click', purchaseSheet);
+    $('#view-env').prepend(b);
+  }
+  const w = S.core?.wait, ready = purchaseReady(w);
+  b.classList.toggle('hl', ready);
+  b.innerHTML = `<span class="si">🧺</span>Check a purchase<span class="sv">${ready ? 'Payday review' : w ? 'Waiting' : 'Basket'} ›</span>`;
+  // The bank can refresh while a sheet is open. Any previous confirmation expires.
+  if (sheetOpen && $('#fcConfirmed')) $('#fcConfirmed').dispatchEvent(new Event('fc-reset'));
+}
+function purchaseHold() {
+  if (!Number.isSafeInteger(S.cash) || Math.abs(S.cash) > 1e12 || S.envelopes.some(e => !Number.isSafeInteger(e.bal) || e.bal < 0)) return 'Review your balance and cover any negative envelopes first.';
+  if (bankSet() && (!Number.isSafeInteger(bankNow()) || bankNow() < 0 || bankNow() < inApp())) return 'Reconcile your bank balance and envelope totals first.';
+  if (bankTodo().some(t => t.amt < 0)) return 'Sort the outstanding bank charges before checking your plan.';
+  const np = nextPayday();
+  for (const e of S.envelopes.filter(e => e.bill)) {
+    const bill = billPlan(e);
+    if (!bill.need) continue;
+    if (!np) return 'Set your next payday in More or fund your remaining bills first.';
+    if (bill.due <= np) return `${e.name} needs ${fmt(bill.need)} by ${fmtDay(bill.due)}. Review your bill plan first.`;
+  }
+  return '';
+}
+function purchaseSheet() {
+  if (!Core || busy || locked || !S.setupDone) return;
+  let p = S.core || cleanPurchasePlan(null);
+  const active = p.trip.active, w = p.wait;
+  const options = S.envelopes.filter(e => !e.bill && e.id && e.bal >= 0);
+  const chosen = p.envelopeId === null ? options.find(e => /^grocer(y|ies)$/i.test(e.name.trim())) : options.find(e => e.id === p.envelopeId);
+  const initial = chosen ? Math.min(chosen.bal, p.reserved ?? chosen.bal) : 0;
+  const stale = active && active.through < dayStr(Date.now());
+  const lastCheck = Number.isSafeInteger(w?.after)
+    ? `<small>Last check · ${fmt(Math.abs(w.after))} ${w.after < 0 ? 'short' : 'left'}</small>` : '';
+  const stateLine = active ? `${active.lines} ${active.lines === 1 ? 'line' : 'lines'} · ${fmtDay(dayStr(active.createdAt))} ${stale ? '· Expired' : 'through'} ${fmtDay(active.through)} · Revision ${active.revision}` : '';
+  let expireTimer;
+  const sh = openSheet(`<h2>Check a purchase</h2><div class="fc">
+    ${w ? `<div class="fc-wait"><span><b>${purchaseReady(w) ? 'Payday logged. Review again.' : 'Waiting for a logged payday'}</b><small>${esc(w.label || 'Purchase')} · ${fmt(w.price)}</small>${lastCheck}</span><button class="chip" id="fcDismiss">Dismiss</button></div>` : ''}
+    ${active ? `<div class="fc-summary"><div class="fc-row"><b>Basket estimate</b><b>${active.missing ? 'At least ' : ''}${fmt(active.amountCents)}</b></div>
+      <small>${esc(stateLine)}</small>
+      ${stale ? '<div class="fc-caution">Expired trip. Import a fresh estimate.</div>' : ''}
+      ${active.missing ? `<div class="fc-caution">Missing prices on ${active.missing} ${active.missing === 1 ? 'line' : 'lines'}. Price them in Basket and import again.</div>` : ''}
+      <div class="fc-row"><button class="chip" id="fcChange">Update</button><button class="chip" id="fcCloseTrip">Close trip</button></div>
+      <small>After shopping, log the purchase as usual and close this trip. If partly bought, import only what remains.</small></div>` : ''}
+    <div id="fcLoad" ${active ? 'hidden' : ''}>
+      <p>In Basket, open Shop and choose Budget estimate. Copy the summary here or choose the saved file.</p>
+      <label class="field"><span>Basket summary</span><textarea id="fcPaste" rows="3" placeholder="Paste the summary here" spellcheck="false" autocapitalize="none" autocomplete="off"></textarea></label>
+      <div class="fc-row"><button class="btn small" id="fcImport">${active ? 'Replace trip' : 'Use estimate'}</button>
+        <button class="btn small ghost" id="fcChoose">Choose file</button></div>
+      <input type="file" hidden id="fcFile" accept=".json,application/json,text/plain">
+      <div class="fc-caution" id="fcImportError" role="alert"></div>
+      <p class="note">One trip at a time. Only its total, counts, dates and anonymous revision details are saved. No balances or purchases change.</p>
+    </div>
+    ${active && !stale && !active.missing ? `<div id="fcForm">
+      <label class="field"><span>Money already set aside</span>
+        <span class="fc-select"><b id="fcSelected" aria-hidden="true"></b><select id="fcEnv">
+        <option value="">No envelope for this trip</option>
+        ${options.map(e => `<option value="${esc(e.id)}" ${e === chosen ? 'selected' : ''}>${esc(e.name)} · ${fmt(e.bal)}</option>`).join('')}
+      </select></span></label>
+      <label class="field" id="fcReserveRow" ${chosen ? '' : 'hidden'}><span>Only the part for this trip ($)</span><input id="fcReserved" inputmode="decimal" value="${plain(initial)}"></label>
+      <div class="fc-fields">
+        <label class="field"><span>Purchase ($)</span><input id="fcPrice" inputmode="decimal" placeholder="0.00" value="${w ? plain(w.price) : ''}"></label>
+        <label class="field"><span>Keep aside ($)</span><input id="fcCushion" inputmode="decimal" placeholder="0.00" value="${plain(p.cushion)}"></label>
+      </div>
+      <small>Protect this cushion inside loose cash. Leave out money already in an envelope.</small>
+      <label class="field"><span>What’s it for? (optional)</span><input id="fcName" maxlength="48" value="${esc(w?.label || '')}" placeholder="e.g. Detailing tool"></label>
+      <label class="fc-confirm"><input id="fcConfirmed" type="checkbox" autocomplete="off"><span>I checked my balances, overdue bills and commitments through payday. This estimate covers only items still to buy.</span></label>
+      <button class="btn gold" id="fcReview">Preview my options</button>
+      <div id="fcOutcome" role="status" aria-live="polite"></div>
+      <button class="btn" id="fcWait" hidden>${w ? 'Replace reminder for next payday' : 'Wait until payday'}</button>
+      <small>Preview only. No money moves. A reminder appears here after you log a payday.</small></div>` : ''}
+    </div>`, {onClose:() => clearTimeout(expireTimer)});
+  const get = id => $('#fc' + id, sh);
+  const commit = next => { S.core = next; save(); renderPurchaseButton(); };
+  const remember = (next, text, reopen) => {
+    commit(next);
+    if (reopen) purchaseSheet(); else closeSheet();
+    toast(text, 5000, {label:'Undo', fn:() => {
+      if (locked || busy || S.core !== next) return;
+      commit(p); if (sheetOpen && get('Load')) purchaseSheet();
+      toast('Undone');
+    }});
+  };
+  get('Dismiss')?.addEventListener('click', () => remember({...p, wait:null}, 'Reminder dismissed', true));
+  get('CloseTrip')?.addEventListener('click', e => {
+    if (!e.currentTarget.dataset.sure) { e.currentTarget.dataset.sure = '1'; e.currentTarget.textContent = 'Tap to confirm'; return; }
+    remember({...p, trip:Core.close(p.trip), reserved:null}, 'Trip closed. No money moved.', true);
+  });
+  get('Change')?.addEventListener('click', () => {
+    get('Load').hidden = !get('Load').hidden;
+    get('Change').textContent = get('Load').hidden ? 'Update' : 'Cancel update';
+    if (get('Form')) get('Form').hidden = !get('Load').hidden;
+    if (!get('Load').hidden) { get('Confirmed')?.dispatchEvent(new Event('fc-reset')); get('Paste').focus(); }
+  });
+  const paste = get('Paste'), error = get('ImportError');
+  get('Choose').addEventListener('click', () => get('File').click());
+  get('File').addEventListener('change', async e => {
+    const f = e.target.files[0]; if (!f) return;
+    error.textContent = ''; paste.value = ''; e.target.value = '';
+    if (f.size > 4096) { error.textContent = 'Choose a small Basket estimate, not a backup.'; return; }
+    try { paste.value = await readText(f); paste.focus(); }
+    catch (_) { error.textContent = 'Could not read that file. Paste the summary instead.'; }
+  });
+  get('Import').addEventListener('click', () => {
+    try {
+      const trip = Core.receive(p.trip, paste.value.trim());
+      if (trip === p.trip) { error.textContent = 'This estimate is already active.'; return; }
+      commit({...p, trip, reserved:active?.planId === trip.active.planId ? p.reserved : null});
+      purchaseSheet();
+    } catch (e) { error.textContent = e.message || 'Check your Basket summary.'; }
+  });
+  if (!get('Review')) return;
+  const confirm = get('Confirmed'), result = get('Outcome'), waitButton = get('Wait');
+  const reset = () => { clearTimeout(expireTimer); result.textContent = ''; waitButton.hidden = true; };
+  confirm.checked = false;
+  confirm.addEventListener('fc-reset', () => { confirm.checked = false; reset(); });
+  $$('.fc input,.fc select,.fc textarea', sh).forEach(el => el.addEventListener('input', reset));
+  const showSelection = () => { get('Selected').textContent = get('Env').selectedOptions[0].textContent; };
+  showSelection();
+  get('Env').addEventListener('change', () => {
+    showSelection();
+    const e = env(get('Env').value);
+    get('ReserveRow').hidden = !e;
+    get('Reserved').value = plain(e?.bal || 0);
+    confirm.checked = false; reset();
+  });
+  function readMoney(id) {
+    const value = get(id).value.trim();
+    if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{0,2})?$|^\.\d{1,2}$/.test(value)) return null;
+    const n = Number(value.replace(/,/g, ''));
+    return Number.isFinite(n) && n <= 1e10 ? Math.round(n * 100) : null;
+  }
+  function preview(defer = false) {
+    reset();
+    const fail = msg => { result.textContent = msg; result.dataset.kind = 'warn'; return null; };
+    const price = readMoney('Price'), cushion = readMoney('Cushion'), envelopeId = get('Env').value, e = env(envelopeId);
+    const reserved = envelopeId ? readMoney('Reserved') : 0;
+    if (!price) return fail('Enter a purchase price above zero, with up to two decimal places.');
+    if (cushion === null) return fail('Enter the cushion to protect, or 0 for none.');
+    if (envelopeId && (!e || e.bill || reserved === null || reserved > e.bal)) return fail('Use an amount between zero and this envelope’s current balance.');
+    const hold = purchaseHold();
+    if (hold) return fail(hold);
+    let r;
+    try { r = Core.review({estimate:active, loose:S.cash, reserved, cushion, price, confirmed:confirm.checked}); }
+    catch (_) { return fail('Check your amounts and import a fresh estimate.'); }
+    if (r.reason === 'unconfirmed') return fail('Check your balances, bills and remaining shopping first. Tick the box when they’re current.');
+    if (!['fits', 'short'].includes(r.reason)) return fail('This estimate needs an update. Reopen Basket and refresh it.');
+    const rows = [['Loose cash', S.cash],['Extra for groceries', -r.extra],['Cushion to keep', -cushion],['Flexible amount', r.flexible],['After purchase', r.after]];
+    result.dataset.kind = r.fits ? 'ok' : 'warn';
+    result.innerHTML = `<b>${r.fits ? 'Fits with ' + fmt(r.after) + ' left' : 'Wait · ' + fmt(-r.after) + ' short'}</b>
+      <small>${r.flexible < 0 ? 'Already ' + fmt(-r.flexible) + ' short before this purchase. ' : ''}Only the grocery gap counts. ${fmt(reserved)} is set aside.</small>
+      ${rows.map(([k,n]) => `<div class="fc-row"><span>${k}</span><strong>${fmt(n)}</strong></div>`).join('')}`;
+    waitButton.hidden = false;
+    const next = {...p, envelopeId, reserved, cushion};
+    if (defer) next.wait = {price, label:get('Name').value.trim().slice(0,48), at:Date.now(), after:r.after};
+    return next;
+  }
+  get('Review').addEventListener('click', () => {
+    const next = preview();
+    if (next) {
+      S.core = p = next; save();
+      const midnight = new Date(); midnight.setHours(24, 0, 0, 0);
+      expireTimer = setTimeout(() => {
+        if (sheetOpen && confirm.isConnected) {
+          confirm.dispatchEvent(new Event('fc-reset'));
+          result.textContent = 'A new day has started. Review your plan again.';
+        }
+      }, midnight.getTime() - Date.now());
+    }
+    result.scrollIntoView?.({block:'nearest'});
+  });
+  waitButton.addEventListener('click', () => {
+    const next = preview(true); if (!next) return;
+    remember(next, 'Saved for the next payday', false);
+  });
+}
+
+
 /* ---------------- bills, paydays and a fresh start ---------------- */
 const ordinal = n => n + (n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th');
 const addDays = (d, n) => dayStr(Date.parse(d + 'T12:00:00') + n * 864e5);
@@ -1778,6 +1986,7 @@ function freshSheet() {
     if (amt == null) return;
     S.envelopes.forEach(e => { e.bal = 0; e.updatedAt = Date.now(); });
     S.tx = []; S.cash = amt; S.lastPayday = null; S.freshAt = new Date().toISOString();
+    if (Core && S.core) S.core = cleanPurchasePlan({trip:Core.close(S.core.trip)});
     if (!set) Object.assign(S.bank, {bal:amt, asOf:new Date().toISOString(), src:'typed'});
     else Object.assign(S.bank, {bal:amt, asOf:new Date().toISOString()});
     S.bank.tx.forEach(t => { if (!t.s) t.s = 'skip'; t.m = ''; });
