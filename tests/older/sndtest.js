@@ -1,0 +1,10 @@
+const fs = require('fs'); const src = fs.readFileSync(process.argv[2] + '/app.js', 'utf8');
+const a = src.indexOf('let AC = null;'), b = src.indexOf('function sfx(n)');
+const node = () => { const n = {connect: x => x || n, start() {}, stop() {}, frequency: {value: 0, setValueAtTime() {}, exponentialRampToValueAtTime() {}}, gain: {value: 0, setValueAtTime() {}, exponentialRampToValueAtTime() {}}, Q: {value: 0}, type: ''}; return n; };
+let made = 0;
+global.window = {AudioContext: class { constructor() { this.state = 'running'; this.currentTime = 0; this.sampleRate = 8000; this.destination = node(); } createOscillator() { made++; return node(); } createGain() { return node(); } createBiquadFilter() { return node(); } createBufferSource() { return node(); } createBuffer(c, n) { return {getChannelData: () => new Float32Array(n)}; } }};
+global.document = {addEventListener() {}};
+const code = src.slice(a, b) + '\nmodule.exports = {SFX, ac};';
+const m = {exports: {}}; new Function('module', code)(m);
+for (const k of Object.keys(m.exports.SFX)) m.exports.SFX[k]();
+console.log('ok sounds:', Object.keys(m.exports.SFX).join(','), 'oscillators', made, 'filtered', !!m.exports.ac().out);
