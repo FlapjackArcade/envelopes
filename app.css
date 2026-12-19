@@ -781,3 +781,25 @@ body.simple .ledger .tx.lg-row{animation:none}
 body.calm .lg-stamp,body.calm .ledger .tx.lg-row,body.calm .grid.box .env.enter{animation:none}
 .lookrow{grid-template-columns:repeat(5,1fr);gap:4px}
 .lookrow .lk-i{width:52px;height:52px}
+
+/* 1.11 payday rules */
+.pr-sum{display:grid;grid-template-columns:repeat(auto-fit,minmax(90px,1fr));gap:8px;margin:12px 0 4px}
+.pr-sum div{background:rgba(0,0,0,.05);border-radius:12px;padding:8px 6px;text-align:center}
+.pr-sum b{display:block;font-variant-numeric:tabular-nums;font-size:16px}
+.pr-sum span{font-size:11px;color:var(--ink2);font-weight:700}
+.srow .sn small.why{white-space:normal}
+.srow .sn small.short,.note.short{color:#d62f2f}
+.pr-keep{display:block;margin:12px auto 0}
+.rgoal{background:rgba(0,0,0,.04);border-radius:16px;padding:4px 14px 10px;margin-top:10px}
+.rrow{padding:10px 0;border-bottom:1px solid rgba(0,0,0,.06)}
+.rrow .rtop{display:flex;align-items:center;gap:10px;font-weight:800}
+.rrow .rtop .se{width:38px;height:28px;border-radius:6px;background:var(--c);display:flex;align-items:center;justify-content:center;font-size:16px;flex:none}
+.rrow .seg{margin-top:8px}.rrow .seg button{padding:8px 4px;font-size:13px}
+.rrow .rval{margin-top:8px;display:flex;align-items:center;gap:8px;font-weight:700;color:var(--ink2)}
+.rrow .rval .note{margin:0}
+.rrow .rPct{width:84px;font:inherit;font-weight:800;font-size:17px;padding:10px;border-radius:12px;border:2px solid rgba(0,0,0,.1);background:var(--card);color:var(--ink);text-align:center}
+.rchoices{margin-top:14px;padding-top:6px;border-top:2px dashed rgba(0,0,0,.08)}
+.rch{padding:8px 0}
+.rch>span{display:block;font-weight:800;font-size:14px}
+.rch .seg{margin-top:6px}.rch .seg button{padding:8px 4px;font-size:13px}
+.rrow .rval .rof{margin:0;flex:1}.rrow .rval .rof button{padding:6px 2px;font-size:12px}
