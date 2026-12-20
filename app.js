@@ -2,7 +2,7 @@
    Nothing here talks to a server. All numbers are saved in this browser's own storage. */
 (() => {
 'use strict';
-const VERSION = '1.13.0';
+const VERSION = '1.14.0';
 const Core = window.FlapjackCore;
 /* Payday Rules (1.11) are built but switched OFF. Turn payRules on only in a test copy, or once the owner
    approves it. While off, payday works exactly as in 1.10 (Fill to plan, Split evenly, Clear). */
@@ -47,7 +47,7 @@ const SOURCES = ['Paycheck','Side job','Tips','Gift','Other'];
 
 /* ---------------- state ---------------- */
 function blank() {
-  return {v:1, setupDone:false, name:'', period:'biweekly', usualPay:0, cash:0, envelopes:[], tx:[], lastPayday:null, nextPayday:null, freshAt:null, billIgnore:[], billNames:{}, core:null, payRules:null,
+  return {v:1, setupDone:false, name:'', period:'biweekly', usualPay:0, cash:0, envelopes:[], tx:[], lastPayday:null, nextPayday:null, freshAt:null, billIgnore:[], billNames:{}, core:null, payRules:null, loop:{v:1, done:[]},
     bank:{bal:null, asOf:null, src:'', cap:true, tx:[], importedAt:null, sortFrom:null},
     settings:{sound:true, motion:'full', theme:'classic', mode:'auto', simple:false, pin:null, lockAfter:60, hideTip:false, hidePinTip:false, hideGuide:false, favAmt:2000, startQuick:false, layout:'cards', payRate:0, payHours:0}, createdAt:Date.now(), updatedAt:0};
 }
@@ -74,6 +74,7 @@ function normalize(o) {
   s.bank = bk;
   if (Core) s.core = cleanPurchasePlan(o.core);
   s.payRules = cleanPayRules(o.payRules);
+  s.loop = cleanLoop(o.loop);
   if (![500, 1000, 2000, 5000].includes(s.settings.favAmt)) s.settings.favAmt = 2000;
   if (!(Number.isSafeInteger(s.settings.payRate) && s.settings.payRate >= 0 && s.settings.payRate <= 1e6)) s.settings.payRate = 0;
   if (!(Number.isSafeInteger(s.settings.payHours) && s.settings.payHours >= 0 && s.settings.payHours <= HOURS_MAX)) s.settings.payHours = 0;
@@ -2155,13 +2156,14 @@ function purchaseSheet() {
   const stateLine = active ? `${active.lines} ${active.lines === 1 ? 'line' : 'lines'} · ${fmtDay(dayStr(active.createdAt))} ${stale ? '· Expired' : 'through'} ${fmtDay(active.through)} · Revision ${active.revision}` : '';
   let expireTimer;
   const sh = openSheet(`<h2>Check a purchase</h2><div class="fc">
+    ${Handoff ? '<button class="set fc-receipt" id="fcReceipt"><span class="si">🧾</span>Add a receipt from Basket<span class="sv">After shopping ›</span></button>' : ''}
     ${w ? `<div class="fc-wait"><span><b>${purchaseReady(w) ? 'Payday logged. Review again.' : 'Waiting for a logged payday'}</b><small>${esc(w.label || 'Purchase')} · ${fmt(w.price)}</small>${lastCheck}</span><button class="chip" id="fcDismiss">Dismiss</button></div>` : ''}
     ${active ? `<div class="fc-summary"><div class="fc-row"><b>Basket estimate</b><b>${active.missing ? 'At least ' : ''}${fmt(active.amountCents)}</b></div>
       <small>${esc(stateLine)}</small>
       ${stale ? '<div class="fc-caution">Expired trip. Import a fresh estimate.</div>' : ''}
       ${active.missing ? `<div class="fc-caution">Missing prices on ${active.missing} ${active.missing === 1 ? 'line' : 'lines'}. Price them in Basket and import again.</div>` : ''}
       <div class="fc-row"><button class="chip" id="fcChange">Update</button><button class="chip" id="fcCloseTrip">Close trip</button></div>
-      <small>After shopping, log the purchase as usual and close this trip. If partly bought, import only what remains.</small></div>` : ''}
+      <small>${Handoff ? 'After shopping, add Basket’s receipt below. It replaces this estimate, so the shop counts once.' : 'After shopping, log the purchase as usual and close this trip.'} If partly bought, import only what remains.</small></div>` : ''}
     <div id="fcLoad" ${active ? 'hidden' : ''}>
       <p>In Basket, open Shop and choose Budget estimate. Copy the summary here or choose the saved file.</p>
       <label class="field"><span>Basket summary</span><textarea id="fcPaste" rows="3" placeholder="Paste the summary here" spellcheck="false" autocapitalize="none" autocomplete="off"></textarea></label>
@@ -2191,6 +2193,7 @@ function purchaseSheet() {
       <small>Preview only. No money moves. A reminder appears here after you log a payday.</small></div>` : ''}
     </div>`, {onClose:() => clearTimeout(expireTimer)});
   const get = id => $('#fc' + id, sh);
+  get('Receipt')?.addEventListener('click', () => closeSheet().then(() => receiptSheet()));
   const commit = next => { S.core = next; save(); renderPurchaseButton(); };
   const remember = (next, text, reopen) => {
     commit(next);
@@ -2224,6 +2227,7 @@ function purchaseSheet() {
   get('Import').addEventListener('click', () => {
     try {
       const trip = Core.receive(p.trip, paste.value.trim());
+      if (trip !== p.trip && S.loop.done.some(r => r.replaced && r.planId === trip.active.planId)) { error.textContent = 'That shop already has its receipt. Make a fresh estimate in Basket.'; return; }
       if (trip === p.trip) { error.textContent = 'This estimate is already active.'; return; }
       commit({...p, trip, reserved:active?.planId === trip.active.planId ? p.reserved : null});
       purchaseSheet();
@@ -2295,6 +2299,145 @@ function purchaseSheet() {
   });
 }
 
+
+/* ---------------- Close the Loop: Basket receipts (1.14) ----------------
+   Contract A (basket.receipt, Handoff 1) from Basket. The real total replaces Basket's dated estimate, so one shop
+   counts once: the estimate's trip is closed and the paid amount is logged as one ordinary spend, with a preview
+   first and one Undo. A receipt id is recorded once. Basket's estimate import is unchanged. Whole cents only. */
+const Handoff = window.FlapjackHandoffLite;
+const LOOP_KEEP = 200;
+function cleanLoop(o) {
+  const done = (Array.isArray(o?.done) ? o.done : []).filter(r => r && typeof r.id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(r.id) &&
+    Number.isSafeInteger(r.paid) && r.paid > 0).slice(0, LOOP_KEEP).map(r => ({id:r.id, planId:typeof r.planId === 'string' ? r.planId.slice(0, 64) : null,
+    paid:r.paid, paidOn:/^\d{4}-\d{2}-\d{2}$/.test(r.paidOn || '') ? r.paidOn : null, est:Number.isSafeInteger(r.est) && r.est >= 0 ? r.est : null,
+    replaced:!!r.replaced, logged:r.logged !== false, at:Number.isSafeInteger(r.at) ? r.at : 0, tx:Array.isArray(r.tx) ? r.tx.filter(x => typeof x === 'string').slice(0, 4) : []}));
+  return {v:1, done};
+}
+const loopFind = id => S.loop.done.find(r => r.id === id) || null;
+/* read and check one receipt: {rc, plan, warn[]} or throws with a plain message */
+function readReceipt(text, now = Date.now()) {
+  if (!Handoff) throw new Error('This copy of the app cannot read Basket receipts.');
+  const rc = Handoff.read(String(text ?? '').trim(), 'basket.receipt', now).data;
+  const today = dayStr(now);
+  if (rc.paidOn > today) throw new Error('That receipt is dated in the future. Check the date on both phones.');
+  if (rc.paidOn < addDays(today, -31)) throw new Error('That receipt is more than 31 days old. Log it by hand instead.');
+  const active = S.core?.trip?.active || null;
+  const replaces = !!(rc.planId && active && active.planId === rc.planId);
+  const warn = [];
+  if (rc.planId && !replaces) {
+    const other = S.loop.done.find(r => r.planId === rc.planId);
+    if (other) warn.push(`Basket already sent a receipt for this shopping list${other.paidOn ? ' on ' + fmtDay(other.paidOn) : ''}. Record this one only if it was a separate shop.`);
+  }
+  if (rc.missing) warn.push(`${rc.missing} of ${rc.lines} ${rc.lines === 1 ? 'line' : 'lines'} had no price in Basket, so the estimate was low. The paid amount is what counts.`);
+  return {rc, replaces, active, warn};
+}
+/* where the money comes from: the chosen envelope first, then loose cash (which can go below zero, and says so) */
+function receiptPlan(paid, envId) {
+  const e = envId ? env(envId) : null, fromEnv = e ? Math.min(paid, Math.max(0, e.bal)) : 0, fromLoose = paid - fromEnv;
+  return {e, fromEnv, fromLoose, looseAfter:S.cash - fromLoose, envAfter:e ? e.bal - fromEnv : null};
+}
+/* apply one receipt; returns an undo function. log=false closes the estimate only (he already logged the shop by hand). */
+function applyReceipt(R, envId, log = true) {
+  const {rc, replaces} = R, prevCore = S.core ? JSON.parse(JSON.stringify(S.core)) : null, txs = [];
+  if (log) {
+    const p = receiptPlan(rc.paidCents, envId);
+    if (p.e) {
+      if (p.fromLoose > 0) txs.push(doMove('loose', p.e.id, p.fromLoose, 'Basket receipt: rest from loose cash'));
+      txs.push(doSpend(p.e.id, rc.paidCents, 'Basket receipt'));
+    } else txs.push(doSpend('loose', rc.paidCents, 'Basket receipt'));
+    txs.forEach(t => { t.rc = rc.receiptId; });
+  }
+  if (replaces && Core) S.core = cleanPurchasePlan({...S.core, trip:Core.close(S.core.trip), reserved:null});
+  const entry = {id:rc.receiptId, planId:rc.planId, paid:rc.paidCents, paidOn:rc.paidOn, est:replaces ? R.active.amountCents : null,
+    replaced:replaces, logged:log, at:Date.now(), tx:txs.map(t => t.id)};
+  S.loop.done.unshift(entry); if (S.loop.done.length > LOOP_KEEP) S.loop.done.length = LOOP_KEEP;
+  save();
+  return () => {
+    if (!txs.every(t => !t.undone && canUndo(t))) return false;
+    [...txs].reverse().forEach(t => undoTx(t));
+    S.loop.done = S.loop.done.filter(r => r !== entry);
+    if (replaces) S.core = prevCore;
+    save(); return true;
+  };
+}
+function receiptSheet(prefill = '') {
+  if (busy || locked || !S.setupDone) return;
+  if (!Handoff) { toast('Update the app to add Basket receipts'); return; }
+  const recent = S.loop.done.slice(0, 3);
+  const sh = openSheet(`<h2>🧾 Basket receipt</h2><div class="fc rc">
+    <p>After shopping, Basket can copy a small receipt: what you paid, the day and how many lines. It replaces Basket's estimate here, so the shop counts once.</p>
+    <label class="field"><span>Basket receipt</span><textarea id="rcPaste" rows="3" placeholder="Paste the receipt here" spellcheck="false" autocapitalize="none" autocomplete="off"></textarea></label>
+    <div class="fc-row"><button class="btn small" id="rcRead">Preview</button><button class="btn small ghost" id="rcChoose">Choose file</button></div>
+    <input type="file" hidden id="rcFile" accept=".json,application/json,text/plain">
+    <div class="fc-caution" id="rcError" role="alert"></div>
+    <div id="rcPreview"></div>
+    ${recent.length ? `<p class="note sm">Recent: ${recent.map(r => `${fmt(r.paid)}${r.paidOn ? ' on ' + fmtDay(r.paidOn) : ''}`).map(esc).join(' · ')}</p>` : ''}
+    <p class="note">Only the amount, day and line counts come over. No store, items or notes.</p></div>`);
+  const paste = $('#rcPaste', sh), error = $('#rcError', sh), pv = $('#rcPreview', sh);
+  paste.value = prefill;
+  $('#rcChoose', sh).addEventListener('click', () => $('#rcFile', sh).click());
+  $('#rcFile', sh).addEventListener('change', async e => {
+    const f = e.target.files[0]; if (!f) return;
+    error.textContent = ''; e.target.value = '';
+    if (f.size > 4096) { error.textContent = 'Choose the small Basket receipt, not a backup.'; return; }
+    try { paste.value = await readText(f); preview(); } catch (_) { error.textContent = 'Could not read that file. Paste the receipt instead.'; }
+  });
+  paste.addEventListener('input', () => { error.textContent = ''; pv.innerHTML = ''; });
+  $('#rcRead', sh).addEventListener('click', preview);
+  function preview() {
+    error.textContent = ''; pv.innerHTML = '';
+    let R;
+    try { R = readReceipt(paste.value); }
+    catch (e) { error.textContent = e.message || 'Check the Basket receipt.'; sfx('error'); return; }
+    const rc = R.rc, seen = loopFind(rc.receiptId);
+    if (seen) { error.textContent = `This receipt was already recorded${seen.at ? ' on ' + fmtDay(dayStr(seen.at)) : ''}. Nothing changed.`; return; }
+    const options = S.envelopes.filter(e => !e.bill);
+    const pick = (S.core?.envelopeId && options.find(e => e.id === S.core.envelopeId)) || options.find(e => /^grocer(y|ies)$/i.test(e.name.trim())) || null;
+    pv.innerHTML = `<div class="fc-summary" id="rcSum">
+      ${R.replaces ? `<div class="fc-row"><span>Basket estimate</span><s>${R.active.missing ? 'At least ' : ''}${fmt(R.active.amountCents)}</s></div>` : ''}
+      <div class="fc-row"><b>Paid ${fmtDay(rc.paidOn)}</b><b>${fmt(rc.paidCents)}</b></div>
+      <small>${rc.lines} ${rc.lines === 1 ? 'line' : 'lines'}${rc.estimatedCents ? ` · Basket guessed ${fmt(rc.estimatedCents)} for them` : ''}</small>
+      <small>${R.replaces ? 'Replaces the estimate you imported, and closes that trip.' : 'No estimate here for this shop, so it is recorded on its own.'}</small>
+      ${R.warn.map(t => `<div class="fc-caution">${esc(t)}</div>`).join('')}</div>
+      <div class="seg rc-mode" id="rcMode"><button type="button" data-m="log" class="on">Log it as spent</button><button type="button" data-m="have">I already logged it</button></div>
+      <label class="field" id="rcEnvRow"><span>Paid from</span><span class="fc-select"><b id="rcSel" aria-hidden="true"></b><select id="rcEnv">
+        <option value="">Loose cash</option>
+        ${options.map(e => `<option value="${esc(e.id)}" ${e === pick ? 'selected' : ''}>${esc(e.name)} · ${fmt(e.bal)}</option>`).join('')}
+      </select></span></label>
+      <div id="rcWhere" role="status" aria-live="polite"></div>
+      <button class="btn gold" id="rcGo">Record the receipt</button>`;
+    let mode = 'log';
+    const paint = () => {
+      $('#rcSel', sh).textContent = $('#rcEnv', sh).selectedOptions[0].textContent;
+      $('#rcEnvRow', sh).hidden = mode !== 'log';
+      const box = $('#rcWhere', sh);
+      if (mode !== 'log') { box.innerHTML = `<small>No money moves. ${R.replaces ? 'The estimate is closed so it stops counting.' : 'The receipt is only marked as recorded.'}</small>`; return; }
+      const p = receiptPlan(rc.paidCents, $('#rcEnv', sh).value);
+      box.innerHTML = `${p.e ? `<div class="fc-row"><span>From ${esc(p.e.name)}</span><b>${fmt(p.fromEnv)}</b></div>` : ''}
+        ${p.fromLoose ? `<div class="fc-row"><span>From loose cash</span><b>${fmt(p.fromLoose)}</b></div>` : ''}
+        ${p.looseAfter < 0 ? `<div class="fc-caution">Loose cash goes ${fmt(-p.looseAfter)} below zero. Cover it from another envelope after.</div>` : ''}
+        <small>If your bank shows this charge later, match it to this spend so it counts once.</small>`;
+    };
+    $('#rcEnv', sh).addEventListener('change', paint);
+    $('#rcMode', sh).addEventListener('click', ev => { const b = ev.target.closest('[data-m]'); if (!b) return; mode = b.dataset.m; sfx('tap'); $$('#rcMode button', sh).forEach(x => x.classList.toggle('on', x === b)); paint(); });
+    paint();
+    $('#rcGo', sh).addEventListener('click', () => {
+      let again;
+      try { again = readReceipt(paste.value); } catch (e) { error.textContent = e.message; return; }
+      if (loopFind(again.rc.receiptId) || again.replaces !== R.replaces) { preview(); return; }
+      const undo = applyReceipt(again, $('#rcEnv', sh).value, mode === 'log');
+      closeSheet().then(() => {
+        renderAll(); renderPurchaseButton(); sfx(mode === 'log' ? 'coin' : 'stamp');
+        toast(mode === 'log' ? `Receipt recorded: ${fmt(again.rc.paidCents)} spent` : 'Receipt recorded. No money moved.', 6000, {label:'Undo', fn:() => {
+          if (busy || locked) return;
+          if (undo()) { renderAll(); renderPurchaseButton(); sfx('swish'); toast('Receipt undone. Everything is back.'); }
+          else { sfx('error'); toast("Can't undo: an envelope it used is gone"); }
+        }});
+      });
+    });
+  }
+  if (prefill) preview();
+}
 
 /* ---------------- bills, paydays and a fresh start ---------------- */
 const ordinal = n => n + (n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th');
@@ -2935,5 +3078,5 @@ function closeShelf() {
 })();
 
 // tiny hook for tests
-window.__envelopes = {get S() { return S; }, FEATURES, parseHours, hoursGross, checkHours, usualTakeHome, BACKUP_VERSION, backupData, paydayStatus, paydayStatusFile, CHOICE_DEFAULTS, cleanOpts, pctShare, proposeSplit, rulesNow, goalShare, cleanPayRules, doPayday, doSpend, doMove, doIncome, undoTx, fillToPlan, normalize, VERSION, tidyDesc, findRepeats, applyLook, openShelf, closeShelf, isNight, renderAll};
+window.__envelopes = {get S() { return S; }, FEATURES, readReceipt, receiptPlan, applyReceipt, receiptSheet, cleanLoop, parseHours, hoursGross, checkHours, usualTakeHome, BACKUP_VERSION, backupData, paydayStatus, paydayStatusFile, CHOICE_DEFAULTS, cleanOpts, pctShare, proposeSplit, rulesNow, goalShare, cleanPayRules, doPayday, doSpend, doMove, doIncome, undoTx, fillToPlan, normalize, VERSION, tidyDesc, findRepeats, applyLook, openShelf, closeShelf, isNight, renderAll};
 })();

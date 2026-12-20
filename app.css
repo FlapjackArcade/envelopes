@@ -821,3 +821,11 @@ body.calm .lg-stamp,body.calm .ledger .tx.lg-row,body.calm .grid.box .env.enter{
 .hc-row{display:flex;justify-content:space-between;gap:10px;padding-top:4px}
 .hc-row b{font-variant-numeric:tabular-nums}
 body.night .hc-open{border-color:rgba(255,255,255,.18)}
+/* Close the Loop: Basket receipts (1.14) */
+.fc-receipt.set{min-height:46px;font-size:15px;padding:10px 12px;gap:8px;margin:0 0 12px}
+.fc-receipt .sv{font-size:13px}
+.rc .fc-summary s{opacity:.7}
+.rc .fc-summary small{display:block;margin-top:4px}
+.rc-mode{margin:12px 0 4px}
+#rcWhere:not(:empty){padding:10px 14px;background:var(--card);border-radius:14px;margin:8px 0;font-size:14px}
+#rcWhere small{display:block;margin-top:6px;color:var(--muted)}
