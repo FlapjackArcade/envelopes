@@ -805,3 +805,19 @@ body.calm .lg-stamp,body.calm .ledger .tx.lg-row,body.calm .grid.box .env.enter{
 .rrow .rval .rof{margin:0;flex:1}.rrow .rval .rof button{padding:6px 2px;font-size:12px}
 /* 1.12 · Payday status for Morning Prep: the copy fallback */
 #psText{display:block;width:100%;margin-top:10px;font:13px/1.35 ui-monospace,monospace;background:var(--card);color:var(--ink);border:2px solid var(--ink2);border-radius:12px;padding:10px;resize:vertical}
+/* paycheck hours check (1.13) */
+.hc-open{display:flex;align-items:center;gap:8px;width:100%;margin:12px 0 0;padding:11px 14px;border-radius:14px;border:2px dashed rgba(0,0,0,.14);background:transparent;color:var(--ink);font-size:15px;font-weight:700;text-align:left}
+.hc-open small{margin-left:auto;font-weight:600;color:var(--muted);font-size:12px}
+.hc-open[aria-expanded="true"]{border-style:solid;border-color:#1f8a5b}
+.hc{margin-top:8px}
+.hc-f{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.hc-f .field{margin:6px 0}
+.hc-f .amtfield{font-size:17px}
+#hcOut:not(:empty){padding:12px 14px;background:var(--card);border-radius:16px;margin:8px 0;font-size:14px;line-height:1.4}
+#hcOut[data-kind="ok"]{border-left:5px solid #2fbf71}
+#hcOut[data-kind="warn"]{border-left:5px solid #ffac47}
+#hcOut p{margin:8px 0 0}
+#hcOut small{color:var(--muted)}
+.hc-row{display:flex;justify-content:space-between;gap:10px;padding-top:4px}
+.hc-row b{font-variant-numeric:tabular-nums}
+body.night .hc-open{border-color:rgba(255,255,255,.18)}
