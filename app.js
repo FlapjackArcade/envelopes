@@ -2,7 +2,7 @@
    Nothing here talks to a server. All numbers are saved in this browser's own storage. */
 (() => {
 'use strict';
-const VERSION = '1.12.0';
+const VERSION = '1.13.0';
 const Core = window.FlapjackCore;
 /* Payday Rules (1.11) are built but switched OFF. Turn payRules on only in a test copy, or once the owner
    approves it. While off, payday works exactly as in 1.10 (Fill to plan, Split evenly, Clear). */
@@ -49,7 +49,7 @@ const SOURCES = ['Paycheck','Side job','Tips','Gift','Other'];
 function blank() {
   return {v:1, setupDone:false, name:'', period:'biweekly', usualPay:0, cash:0, envelopes:[], tx:[], lastPayday:null, nextPayday:null, freshAt:null, billIgnore:[], billNames:{}, core:null, payRules:null,
     bank:{bal:null, asOf:null, src:'', cap:true, tx:[], importedAt:null, sortFrom:null},
-    settings:{sound:true, motion:'full', theme:'classic', mode:'auto', simple:false, pin:null, lockAfter:60, hideTip:false, hidePinTip:false, hideGuide:false, favAmt:2000, startQuick:false, layout:'cards'}, createdAt:Date.now(), updatedAt:0};
+    settings:{sound:true, motion:'full', theme:'classic', mode:'auto', simple:false, pin:null, lockAfter:60, hideTip:false, hidePinTip:false, hideGuide:false, favAmt:2000, startQuick:false, layout:'cards', payRate:0, payHours:0}, createdAt:Date.now(), updatedAt:0};
 }
 function normalize(o) {
   const b = blank();
@@ -75,6 +75,8 @@ function normalize(o) {
   if (Core) s.core = cleanPurchasePlan(o.core);
   s.payRules = cleanPayRules(o.payRules);
   if (![500, 1000, 2000, 5000].includes(s.settings.favAmt)) s.settings.favAmt = 2000;
+  if (!(Number.isSafeInteger(s.settings.payRate) && s.settings.payRate >= 0 && s.settings.payRate <= 1e6)) s.settings.payRate = 0;
+  if (!(Number.isSafeInteger(s.settings.payHours) && s.settings.payHours >= 0 && s.settings.payHours <= HOURS_MAX)) s.settings.payHours = 0;
   if (!THEMES.some(t => t[0] === s.settings.theme)) s.settings.theme = 'classic';
   if (!['auto', 'day', 'night'].includes(s.settings.mode)) s.settings.mode = 'auto';
   s.settings.simple = !!s.settings.simple;
@@ -152,14 +154,16 @@ async function saveNow() {
 
 /* ---------------- money moves ---------------- */
 function record(t) { t.id = uid(); t.at = new Date().toISOString(); S.tx.unshift(t); if (S.tx.length > 2000) S.tx.length = 2000; save(); return t; }
-function doPayday(total, alloc, note, bk) {
+function doPayday(total, alloc, note, bk, hours) {
   const list = Object.entries(alloc).filter(([, a]) => a > 0).map(([id, a]) => ({id, amt:a}));
   const used = list.reduce((a, x) => a + x.amt, 0);
   list.forEach(x => addTo(x.id, x.amt));
   const loose = total - used; S.cash += loose;
   S.lastPayday = new Date().toISOString();
   if (S.nextPayday && (note || 'Payday') === 'Paycheck') S.nextPayday = payDays(dayStr(Date.now() + 864e5), 1)[0] || null;
-  return record({kind:'payday', amt:total, alloc:list, loose, note:note || 'Payday', names:snap(list.map(x => x.id)), ...(bk ? {bk} : {})});
+  const hc = validHours(hours) ? {h:hours.h, ot:hours.ot, rate:hours.rate, gross:hours.gross, stub:hours.stub, th:hours.th} : null;
+  if (hc) { S.settings.payRate = hc.rate; S.settings.payHours = hc.h; }
+  return record({kind:'payday', amt:total, alloc:list, loose, note:note || 'Payday', names:snap(list.map(x => x.id)), ...(bk ? {bk} : {}), ...(hc ? {hours:hc} : {})});
 }
 function doSpend(from, amt, note) { addTo(from, -amt); return record({kind:'spend', amt, from, note, names:snap([from])}); }
 function doMove(from, to, amt, note) { addTo(from, -amt); addTo(to, amt); return record({kind:'move', amt, from, to, note, names:snap([from, to])}); }
@@ -849,6 +853,51 @@ function editEnv(id) {
   });
 }
 
+/* ---------------- paycheck hours check (1.12) ----------------
+   Optional, before the split: hours on this check times the hourly rate, compared with what came in.
+   It never blocks payday and never moves money. Hours are kept as whole hundredths, money as whole cents. */
+const HOURS_MAX = 99999; // 999.99 hours
+function parseHours(s) {
+  const v = String(s ?? '').trim().replace(/,/g, '.');
+  if (v === '') return 0;
+  if (!/^\d{1,3}(?:\.\d{0,2})?$|^\.\d{1,2}$/.test(v)) return null;
+  const [a, b = ''] = v.split('.');
+  return (+a || 0) * 100 + +(b + '00').slice(0, 2);
+}
+const fmtHours = h => { const w = intDiv(h, 100), f = h % 100; return f ? `${w}.${String(f).padStart(2, '0').replace(/0$/, '')}` : String(w); };
+/* expected pay before taxes: regular hours at the rate, overtime hours at time and a half, each rounded to the cent */
+const hoursGross = (h, ot, rate) => intDiv(h * rate + 50, 100) + intDiv(ot * rate * 3 + 100, 200);
+/* take-home share of a check in tenths of a percent (812 = 81.2%) */
+const perMille = (net, base) => base > 0 ? intDiv(net * 1000 + intDiv(base, 2), base) : null;
+const validHours = x => !!x && typeof x === 'object' && [x.h, x.ot, x.rate, x.gross, x.stub].every(n => Number.isSafeInteger(n) && n >= 0) &&
+  x.h <= HOURS_MAX && x.ot <= HOURS_MAX && (x.h + x.ot) > 0 && x.rate > 0 && (x.th === null || Number.isSafeInteger(x.th));
+/* the usual take-home share, from up to the last 6 checks that had an hours check (the middle value, so one odd check doesn't move it) */
+function usualTakeHome(exceptId) {
+  const vals = S.tx.filter(t => t.kind === 'payday' && !t.undone && t.id !== exceptId && validHours(t.hours) && Number.isSafeInteger(t.hours.th) && t.hours.th > 0 && t.hours.th <= 1000)
+    .slice(0, 6).map(t => t.hours.th).sort((a, b) => a - b);
+  if (vals.length < 2) return null;
+  const m = vals.length >> 1;
+  return vals.length % 2 ? vals[m] : intDiv(vals[m - 1] + vals[m] + 1, 2);
+}
+const pctText = pm => `${intDiv(pm, 10)}${pm % 10 ? '.' + (pm % 10) : ''}%`;
+/* one check: {ok:false, why} while something is missing, else the comparison and plain notes */
+function checkHours({h, ot, rate, stub, net}) {
+  if (h === null || ot === null) return {ok:false, why:'Type hours like 80 or 37.5.'};
+  if (h + ot <= 0) return {ok:false, why:'Type the hours on this check.'};
+  if (h > HOURS_MAX || ot > HOURS_MAX) return {ok:false, why:'That is more hours than one check can have.'};
+  if (!(rate > 0)) return {ok:false, why:'Set your hourly rate.'};
+  const gross = hoursGross(h, ot, rate), base = stub || gross, notes = [];
+  let kind = 'ok';
+  const diff = stub ? stub - gross : 0;
+  if (stub && Math.abs(diff) > 100) { kind = 'warn'; notes.push(diff < 0 ? `The stub shows ${fmt(-diff)} less than hours × rate. Worth checking the hours or the rate on the stub.` : `The stub shows ${fmt(diff)} more than hours × rate. That can be a bonus, tips or a rate change.`); }
+  else if (stub) notes.push(diff ? `The stub matches hours × rate, off by ${fmt(Math.abs(diff))} of rounding.` : 'The stub matches hours × rate exactly.');
+  const th = net > 0 && net <= base ? perMille(net, base) : null; // only a real take-home share (never over 100%) is kept
+  if (net > base) { kind = 'warn'; notes.push(`More came in than ${stub ? 'the stub' : 'hours × rate'} before taxes. Check the amount, the hours or the rate.`); }
+  const usual = usualTakeHome();
+  if (th !== null && net <= base && usual !== null && usual - th >= 30) { kind = 'warn'; notes.push(`You usually keep about ${pctText(usual)} after taxes and deductions. This check is ${pctText(th)}, so it's worth a look at the stub.`); }
+  return {ok:true, kind, gross, base, stub, th, usual, notes, rec:{h, ot, rate, gross, stub, th}};
+}
+
 /* ---------------- payday ---------------- */
 function paydayFlow({amount = null, bk = null} = {}) {
   if (busy) return;
@@ -858,18 +907,52 @@ function paydayFlow({amount = null, bk = null} = {}) {
     <div class="chips" id="pSrc">${SOURCES.map(s => `<button class="chip${s === note ? ' on' : ''}">${s}</button>`).join('')}</div>
     <div class="bigamt" id="kAmt" style="margin-top:12px">$0.00</div><div class="sub" id="kSub">How much came in?</div>
     ${keypadHTML()}
+    <button type="button" class="hc-open" id="hcOpen" aria-expanded="false">🕒 Check the hours on this check <small>optional</small></button>
+    <div class="hc hidden" id="hc">
+      <div class="hc-f">
+        <label class="field"><span>Hours</span><input id="hcH" inputmode="decimal" autocomplete="off" placeholder="80" value="${S.settings.payHours ? fmtHours(S.settings.payHours) : ''}"></label>
+        <label class="field"><span>Overtime hours</span><input id="hcOt" inputmode="decimal" autocomplete="off" placeholder="0"></label>
+      </div>
+      <div class="hc-f">
+        <div class="field"><span>Hourly rate</span>${amtField(S.settings.payRate || 0, 'hcRate', 'Tap to set')}</div>
+        <div class="field"><span>Before taxes on the stub</span>${amtField(0, 'hcStub', 'Optional')}</div>
+      </div>
+      <div id="hcOut" role="status" aria-live="polite"></div>
+      <p class="note sm">Only a check. Overtime counts at time and a half. Payday works the same whether you use this or not.</p>
+    </div>
     <div id="bwSlot"></div>
     <button class="btn gold" id="pNext" disabled>Split it up 👉</button>`);
-  $('#pSrc', sh).addEventListener('click', ev => { const b = ev.target.closest('.chip'); if (!b) return; note = b.textContent; sfx('tap'); $$('#pSrc .chip', sh).forEach(c => c.classList.toggle('on', c === b)); });
+  const hcBox = $('#hc', sh), hcBtn = $('#hcOpen', sh), hcOut = $('#hcOut', sh);
+  let hcRes = null;
+  const hcPaint = () => {
+    hcRes = null; hcOut.innerHTML = ''; hcOut.removeAttribute('data-kind');
+    if (hcBox.classList.contains('hidden') || note !== 'Paycheck') return;
+    const r = checkHours({h:parseHours($('#hcH', sh).value), ot:parseHours($('#hcOt', sh).value), rate:amtOf($('#hcRate', sh)), stub:amtOf($('#hcStub', sh)), net:total});
+    if (!r.ok) { hcOut.innerHTML = `<small>${esc(r.why)}</small>`; return; }
+    hcRes = r;
+    hcOut.dataset.kind = r.kind;
+    hcOut.innerHTML = `<div class="hc-row"><span>Hours × rate, before taxes</span><b>${fmt(r.gross)}</b></div>
+      ${r.stub ? `<div class="hc-row"><span>Stub, before taxes</span><b>${fmt(r.stub)}</b></div>` : ''}
+      <div class="hc-row"><span>Came in</span><b>${fmt(total)}</b></div>
+      ${r.th !== null ? `<div class="hc-row"><span>You kept</span><b>${pctText(r.th)}</b></div>` : ''}
+      ${r.notes.map(n => `<p>${esc(n)}</p>`).join('') || `<p>${r.kind === 'ok' ? 'Looks right for the hours you worked.' : ''}</p>`}`;
+  };
+  hcBtn.addEventListener('click', () => { const open = hcBox.classList.toggle('hidden') === false; hcBtn.setAttribute('aria-expanded', String(open)); sfx('tap'); hcPaint(); if (open && !$('#hcH', sh).value) $('#hcH', sh).focus(); });
+  $$('#hcH,#hcOt', sh).forEach(i => i.addEventListener('input', hcPaint));
+  $('#hcRate', sh).addEventListener('click', () => pickAmt($('#hcRate', sh), 'Hourly rate').then(hcPaint));
+  $('#hcStub', sh).addEventListener('click', () => pickAmt($('#hcStub', sh), 'Pay before taxes on the stub', 'The gross pay line. Leave it at $0 to skip.').then(hcPaint));
+  const hcShow = () => { const on = note === 'Paycheck'; hcBtn.classList.toggle('hidden', !on); if (!on) { hcBox.classList.add('hidden'); hcBtn.setAttribute('aria-expanded', 'false'); } hcPaint(); };
+  $('#pSrc', sh).addEventListener('click', ev => { const b = ev.target.closest('.chip'); if (!b) return; note = b.textContent; sfx('tap'); $$('#pSrc .chip', sh).forEach(c => c.classList.toggle('on', c === b)); hcShow(); });
   const slot = $('#bwSlot', sh);
   const kp = bindKeypad(sh, (c, pop) => {
     total = c; setBig($('#kAmt', sh), c, pop);
     const free = bankFree(), over = c > free;
     $('#kAmt', sh).classList.toggle('over', over); $('#pNext', sh).disabled = !c || over;
     if (over) showBankWarn(slot, free, free, () => kp.set(free)); else slot.innerHTML = '';
+    hcPaint();
   }, amount != null ? amount : S.usualPay || 0);
   if (bk) $('#kSub', sh).textContent = 'From your bank file';
-  $('#pNext', sh).addEventListener('click', () => splitStep(total, note, bk && total === amount ? bk : null));
+  $('#pNext', sh).addEventListener('click', () => splitStep(total, note, bk && total === amount ? bk : null, note === 'Paycheck' && hcRes ? hcRes.rec : null));
 }
 function fillToPlan(total) {
   const a = {}; let left = total;
@@ -970,7 +1053,7 @@ function sumByKind(lines, alloc) {
   return o;
 }
 /* 1.10 payday split, unchanged. Used while Payday Rules are switched off. */
-function legacySplitStep(total, note, bk) {
+function legacySplitStep(total, note, bk, hours = null) {
   let alloc = fillToPlan(total);
   const sh = openSheet(`<h2>Split ${fmt(total)}</h2>
     <div class="chips" id="pQuick"><button class="chip" data-q="plan">✨ Fill to plan</button><button class="chip" data-q="even">⚖️ Split evenly</button><button class="chip" data-q="clear">🧹 Clear</button></div>
@@ -1007,11 +1090,11 @@ function legacySplitStep(total, note, bk) {
     if (total - used() < 0) return;
     if (note === 'Paycheck') S.usualPay = total;
     const a = {...alloc};
-    closeSheet().then(() => run(async () => { doPayday(total, a, note, bk); await animatePayday(total, a); if (bk && bankTodo().length) setTimeout(sortSheet, 600); }));
+    closeSheet().then(() => run(async () => { doPayday(total, a, note, bk, hours); await animatePayday(total, a); if (bk && bankTodo().length) setTimeout(sortSheet, 600); }));
   });
 }
-function splitStep(total, note, bk) {
-  if (!FEATURES.payRules) return legacySplitStep(total, note, bk);
+function splitStep(total, note, bk, hours = null) {
+  if (!FEATURES.payRules) return legacySplitStep(total, note, bk, hours);
   const P = proposeSplit(total), R = rulesNow(), why = Object.fromEntries(P.lines.map(l => [l.id, l]));
   let alloc = {...P.alloc}, mode = 'rules', keep = false;
   const changed = new Set();
@@ -1044,7 +1127,7 @@ function splitStep(total, note, bk) {
   const touch = id => { changed.add(id); };
   $('#pQuick', sh).addEventListener('click', ev => {
     const q = ev.target.closest('[data-q]')?.dataset.q; if (!q) return; sfx('pop');
-    if (q === 'edit') { rulesSheet({total, back:() => splitStep(total, note, bk)}); return; }
+    if (q === 'edit') { rulesSheet({total, back:() => splitStep(total, note, bk, hours)}); return; }
     mode = q; changed.clear(); keep = false;
     $$('#pQuick .chip', sh).forEach(c => c.classList.toggle('on', c.dataset.q === q));
     if (q === 'rules') alloc = {...P.alloc};
@@ -1074,7 +1157,7 @@ function splitStep(total, note, bk) {
     }
     const a = {...alloc};
     closeSheet().then(() => run(async () => {
-      const t = doPayday(total, a, note, bk);
+      const t = doPayday(total, a, note, bk, hours);
       await animatePayday(total, a, {label:'Undo', fn:() => undoPayday(t, prev)});
       if (bk && bankTodo().length) setTimeout(sortSheet, 600);
     }));
@@ -1290,6 +1373,7 @@ function openTx(tid) {
   if (t.kind === 'payday') body = `<div class="split">${t.alloc.map(a => `<div class="srow"><div class="se" style="--c:${env(a.id)?.color || '#ddd'}">${emojiOf(a.id, t)}</div><div class="sn">${esc(nameOf(a.id, t))}</div><b>${fmt(a.amt)}</b></div>`).join('')}${t.loose ? `<div class="srow"><div class="se" style="--c:#fff1c2">💵</div><div class="sn">Loose cash</div><b>${fmt(t.loose)}</b></div>` : ''}</div>`;
   const sh = openSheet(`<h2>${esc(t.note || {payday:'Payday', income:'Extra money', spend:'Spent', move:'Moved'}[t.kind])}</h2>
     <div class="bigamt">${fmt(t.amt)}</div><div class="sub">${when}</div>
+    ${t.kind === 'payday' && validHours(t.hours) ? `<div class="sub">🕒 ${fmtHours(t.hours.h)} h${t.hours.ot ? ` + ${fmtHours(t.hours.ot)} h overtime` : ''} at ${fmt(t.hours.rate)} = ${fmt(t.hours.gross)} before taxes${t.hours.th ? ` · kept ${pctText(t.hours.th)}` : ''}</div>` : ''}
     ${t.kind === 'spend' ? `<div class="sub">From ${esc(nameOf(t.from, t))}</div>` : ''}
     ${t.kind === 'income' ? `<div class="sub">Into ${esc(nameOf(t.to, t))}</div>` : ''}
     ${t.kind === 'move' ? `<div class="sub">${esc(nameOf(t.from, t))} → ${esc(nameOf(t.to, t))}</div>` : ''}
@@ -2851,5 +2935,5 @@ function closeShelf() {
 })();
 
 // tiny hook for tests
-window.__envelopes = {get S() { return S; }, FEATURES, BACKUP_VERSION, backupData, paydayStatus, paydayStatusFile, CHOICE_DEFAULTS, cleanOpts, pctShare, proposeSplit, rulesNow, goalShare, cleanPayRules, doPayday, doSpend, doMove, doIncome, undoTx, fillToPlan, normalize, VERSION, tidyDesc, findRepeats, applyLook, openShelf, closeShelf, isNight, renderAll};
+window.__envelopes = {get S() { return S; }, FEATURES, parseHours, hoursGross, checkHours, usualTakeHome, BACKUP_VERSION, backupData, paydayStatus, paydayStatusFile, CHOICE_DEFAULTS, cleanOpts, pctShare, proposeSplit, rulesNow, goalShare, cleanPayRules, doPayday, doSpend, doMove, doIncome, undoTx, fillToPlan, normalize, VERSION, tidyDesc, findRepeats, applyLook, openShelf, closeShelf, isNight, renderAll};
 })();

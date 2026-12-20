@@ -45,7 +45,7 @@ const start = {v:1, setupDone:true, name:'Test', period:'biweekly', usualPay:140
 (async () => {
   let w = boot(JSON.stringify(start)); await sleep(250);
   let A = w.__envelopes, S = A.S;
-  assert(A.VERSION === '1.12.0', 'version is 1.12.0');
+  assert(A.VERSION === '1.13.0', 'version is 1.13.0');
   assert(S.envelopes.length === 7 && S.payRules === null, 'fictional state loaded, no rules saved yet');
 
   // 1. default rules: each envelope's own plan, bills as bills, Moving fund found as the $500 goal
