@@ -803,3 +803,5 @@ body.calm .lg-stamp,body.calm .ledger .tx.lg-row,body.calm .grid.box .env.enter{
 .rch>span{display:block;font-weight:800;font-size:14px}
 .rch .seg{margin-top:6px}.rch .seg button{padding:8px 4px;font-size:13px}
 .rrow .rval .rof{margin:0;flex:1}.rrow .rval .rof button{padding:6px 2px;font-size:12px}
+/* 1.12 · Payday status for Morning Prep: the copy fallback */
+#psText{display:block;width:100%;margin-top:10px;font:13px/1.35 ui-monospace,monospace;background:var(--card);color:var(--ink);border:2px solid var(--ink2);border-radius:12px;padding:10px;resize:vertical}

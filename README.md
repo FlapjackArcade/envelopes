@@ -32,6 +32,7 @@ A fun, animated envelope budget app for my phone, inspired by the cash envelope 
 - **Add and Move:** put loose cash or new money into an envelope, or move money between envelopes.
 - **History:** a lined ledger page for each pay period, written in by hand, with a payday stamp at the top and what came in, what was spent and where it went at the bottom. Turn the page (swipe or the arrows) to see earlier pay periods. Tap any entry to undo it.
 - **More:** name, paydays, envelope order, passcode, sounds, calm animations, backup and restore.
+- **Morning Prep status:** More > Morning Prep status copies or saves one word for Morning Prep: whether a purchase waiting for payday is still waiting, ready to review, or there's nothing waiting. It carries no balances, amounts, envelope names, notes or passcode (`envelopes.payday-status` v1 in Morning Prep's contracts).
 
 ## Hosting
 
