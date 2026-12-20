@@ -1,4 +1,4 @@
-// Envelopes 1.13.0: the optional paycheck hours check on the Payday screen. Fictional amounts only.
+// Envelopes 1.13.0+: the optional paycheck hours check on the Payday screen. Fictional amounts only.
 // Usage: node tests/hours-check-test.js <envelopes folder> [<older envelopes folder> [<Morning Prep 0.5.x app folder with signals.js>]]
 // The older folder (for example a checkout of 1.12.0) checks that the older version opens data saved by this one.
 const {JSDOM} = require('jsdom');
@@ -59,7 +59,7 @@ async function stuff(w) { click(w, q(w, '#pNext')); await sleep(30); click(w, q(
 (async () => {
   let w = boot(JSON.stringify(start)); await sleep(250);
   let A = w.__envelopes, S = A.S;
-  assert(A.VERSION === '1.13.0' && A.FEATURES.payRules === false && A.BACKUP_VERSION === '1.10.0-core.1', 'app is 1.13.0, Payday Rules still off, backups keep the 1.10.0-core.1 label');
+  assert(A.VERSION === (process.env.VER || '1.14.0') && A.FEATURES.payRules === false && A.BACKUP_VERSION === '1.10.0-core.1', 'app is ' + A.VERSION + ', Payday Rules still off, backups keep the 1.10.0-core.1 label');
 
   // 1. Hours and money math: whole hundredths of an hour, whole cents
   const ph = A.parseHours;
@@ -170,7 +170,7 @@ async function stuff(w) { click(w, q(w, '#pNext')); await sleep(30); click(w, q(
   if (olderDir) {
     const o = boot(saved, olderDir); await sleep(300);
     const OS = o.__envelopes.S;
-    assert(o.__envelopes.VERSION !== '1.13.0' && OS.tx.length === S.tx.length && OS.cash === S.cash && OS.envelopes.map(e => e.bal).join() === S.envelopes.map(e => e.bal).join(), `older ${o.__envelopes.VERSION} opens 1.13 data with the same balances and history`);
+    assert(o.__envelopes.VERSION !== A.VERSION && OS.tx.length === S.tx.length && OS.cash === S.cash && OS.envelopes.map(e => e.bal).join() === S.envelopes.map(e => e.bal).join(), `older ${o.__envelopes.VERSION} opens 1.13 data with the same balances and history`);
     assert(o.__envelopes.undoTx(OS.tx[0]) && OS.cash === S.cash - S.tx[0].loose, 'the older version can still undo a payday that has an hours record');
   } else console.log('skip - no older folder given');
 
