@@ -1,4 +1,4 @@
-// Envelopes 1.11.0 Payday Rules checks: switched off by default, integer cents, the owner's Dec 19 choices, Movies, Undo, upgrade, backups. Fictional amounts only.
+// Envelopes 1.11.0 Payday Rules checks (run on 1.12.0): switched off by default, integer cents, the owner's Dec 19 choices, Movies, Undo, upgrade, backups. Fictional amounts only.
 const {JSDOM} = require('jsdom');
 const fs = require('fs'), path = require('path');
 const dir = process.argv[2];
@@ -181,7 +181,7 @@ const bal = (S, id) => S.envelopes.find(e => e.id === id).bal;
   // 7. Backups: while off they stay the 1.10 format and label that live Morning Prep 0.5.0 reads
   w = boot(JSON.stringify(start), null); await sleep(250); A = w.__envelopes;
   let bk = A.backupData();
-  assert(A.VERSION === '1.11.0' && bk.version === '1.10.0-core.1', 'off: app is 1.11.0, backups keep the 1.10.0-core.1 label');
+  assert(A.VERSION === '1.12.0' && bk.version === '1.10.0-core.1', 'off: app is 1.12.0, backups keep the 1.10.0-core.1 label');
   assert(!('payRules' in bk.state) && bk.state.envelopes.length === 7 && bk.state.settings.pin === null, 'off: backup has no rules field and no passcode, same shape as 1.10');
   w = boot(JSON.stringify(withRules), {payRules:true}); await sleep(250); A = w.__envelopes;
   bk = A.backupData();

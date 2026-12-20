@@ -2,15 +2,16 @@
    Nothing here talks to a server. All numbers are saved in this browser's own storage. */
 (() => {
 'use strict';
-const VERSION = '1.11.0';
+const VERSION = '1.12.0';
 const Core = window.FlapjackCore;
 /* Payday Rules (1.11) are built but switched OFF. Turn payRules on only in a test copy, or once the owner
    approves it. While off, payday works exactly as in 1.10 (Fill to plan, Split evenly, Clear). */
 const FEATURES = Object.freeze({payRules:window.__envelopesFeatures?.payRules === true});
 /* While Payday Rules are off, backups are exactly the 1.10 format (no rules are ever written), so they keep the
    1.10 label. Morning Prep 0.5.0 reads only '1.10.0-core.1'. Switch the rules on only after Morning Prep's
-   1.11 reader is live (it accepts '1.11.0'). */
-const BACKUP_VERSION = FEATURES.payRules ? VERSION : '1.10.0-core.1';
+   1.11 reader is live (it accepts '1.11.0'). 1.12 only adds the payday status export and leaves the backup
+   format as it was, so a rules-on backup keeps the '1.11.0' label that Morning Prep reads. */
+const BACKUP_VERSION = FEATURES.payRules ? '1.11.0' : '1.10.0-core.1';
 const STORE_KEY = 'envelopes-state';
 const DB_NAME = 'envelopes-app';
 
@@ -1330,6 +1331,7 @@ function renderMore() {
     <button class="set" data-a="party"><span class="si">🎊</span>Throw confetti<span class="sv">Just because</span></button>
     <div class="grp">Your data</div>
     <button class="set" data-a="backup"><span class="si">💾</span>Save a backup file</button>
+    <button class="set" data-a="mpstatus"><span class="si">🌅</span>Morning Prep status<span class="sv">${{none:'Nothing waiting', waiting:'Waiting', ready:'Ready'}[paydayStatus()]} ›</span></button>
     <button class="set" data-a="restore"><span class="si">📂</span>Restore from a backup</button>
     <div class="note">Your envelopes are saved only on this phone. Nothing is sent anywhere. A backup file is how you move them to a new phone or keep them safe.</div>
     <div class="grp">App</div>
@@ -1350,6 +1352,7 @@ $('#moreBody').addEventListener('click', ev => {
   else if (a === 'motion') { S.settings.motion = calm() ? 'full' : 'calm'; document.body.classList.toggle('calm', calm()); save(); renderMore(); if (!calm()) confetti(60); }
   else if (a === 'party') { confetti(); sfx('chaching'); }
   else if (a === 'backup') exportBackup();
+  else if (a === 'mpstatus') paydayStatusSheet();
   else if (a === 'restore') $('#restoreFile').click();
   else if (a === 'update') checkUpdate();
   else if (a === 'erase') eraseSheet();
@@ -1479,6 +1482,43 @@ function backupData() {
   const data = {app:'envelopes', version:BACKUP_VERSION, exportedAt:new Date().toISOString(), state:{...S, settings:{...S.settings, pin:null}}};
   if (!FEATURES.payRules && data.state.payRules == null) delete data.state.payRules;
   return data;
+}
+/* envelopes.payday-status v1 (Morning Prep contracts/envelopes.payday-status.md).
+   One word for Morning Prep: is a purchase waiting for payday, and has a real payday been logged since?
+   The file holds the Handoff 1 wrapper and data.status only: no balances, amounts, names, notes or passcode. */
+function paydayStatus() {
+  const wait = S.core?.wait;
+  return !wait ? 'none' : purchaseReady(wait) ? 'ready' : 'waiting';
+}
+function paydayStatusFile() {
+  return {format:'flapjack-handoff', formatVersion:1, kind:'envelopes.payday-status', kindVersion:1,
+    source:{app:'envelopes', version:VERSION}, createdAt:new Date().toISOString(), data:{status:paydayStatus()}};
+}
+function paydayStatusSheet() {
+  const file = paydayStatusFile(), text = JSON.stringify(file, null, 1), status = file.data.status;
+  const word = {none:'Nothing is waiting for payday', waiting:'A purchase is waiting for a logged payday', ready:'Payday is logged. The waiting purchase is ready to review'}[status];
+  const sh = openSheet(`<h2>Payday status for Morning Prep</h2><p><b>${word}.</b></p>
+    <p>Morning Prep only gets this one word (${status}) and the time. No balances, amounts, envelope names, notes or passcode.</p>
+    <button class="btn" id="psCopy">📋 Copy for Morning Prep</button><button class="btn ghost" id="psSave">💾 Save a status file</button>
+    <p class="note">In Morning Prep, open Sources, then Envelopes, and paste or choose the file. Make a fresh one after a payday.</p>
+    <textarea id="psText" class="hidden" readonly rows="6"></textarea>`);
+  const box = $('#psText', sh);
+  box.value = text;
+  const showText = () => { box.classList.remove('hidden'); box.focus(); box.select(); toast('Select the text and copy it'); };
+  $('#psCopy', sh).addEventListener('click', () => {
+    if (!navigator.clipboard?.writeText) return showText();
+    navigator.clipboard.writeText(text).then(() => { if (box.isConnected) { toast('Copied for Morning Prep 📋'); sfx('stamp'); } }).catch(() => { if (box.isConnected) showText(); });
+  });
+  $('#psSave', sh).addEventListener('click', () => {
+    const name = `envelopes-payday-status-${new Date().toISOString().slice(0, 10)}.json`;
+    const blob = new Blob([text], {type:'application/json'});
+    const dl = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000); toast('Status file saved 💾'); };
+    try {
+      const f = new File([blob], name, {type:'application/json'});
+      if (navigator.canShare && navigator.canShare({files:[f]})) { navigator.share({files:[f], title:'Envelopes payday status'}).then(() => toast('Status file saved 💾')).catch(e => { if (e.name !== 'AbortError') dl(); }); return; }
+    } catch (e) {}
+    dl();
+  });
 }
 function exportBackup() {
   const data = backupData();
@@ -2811,5 +2851,5 @@ function closeShelf() {
 })();
 
 // tiny hook for tests
-window.__envelopes = {get S() { return S; }, FEATURES, BACKUP_VERSION, backupData, CHOICE_DEFAULTS, cleanOpts, pctShare, proposeSplit, rulesNow, goalShare, cleanPayRules, doPayday, doSpend, doMove, doIncome, undoTx, fillToPlan, normalize, VERSION, tidyDesc, findRepeats, applyLook, openShelf, closeShelf, isNight, renderAll};
+window.__envelopes = {get S() { return S; }, FEATURES, BACKUP_VERSION, backupData, paydayStatus, paydayStatusFile, CHOICE_DEFAULTS, cleanOpts, pctShare, proposeSplit, rulesNow, goalShare, cleanPayRules, doPayday, doSpend, doMove, doIncome, undoTx, fillToPlan, normalize, VERSION, tidyDesc, findRepeats, applyLook, openShelf, closeShelf, isNight, renderAll};
 })();
